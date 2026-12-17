@@ -379,7 +379,7 @@ export function PhotoModal({
           <span className="pointer-events-none absolute bottom-2.5 right-3 rounded-full bg-black/60 px-2.5 py-0.5 font-mono text-[10px] text-slate-300">
             {scale > 1
               ? `${Math.round(scale * 100)}%`
-              : "จีบนิ้ว / แตะ 2 ครั้งเพื่อซูม"}
+              : "จีบนิ้วเพื่อซูมเข้า - ออก"}
           </span>
         </div>
 
