@@ -16,7 +16,13 @@ import {
   Search,
   RefreshCw,
 } from "lucide-react";
-import { GuestbookEntry, RELATION_TAGS } from "@/types/database";
+import {
+  GuestbookEntry,
+  MAX_GUEST_NAME_LENGTH,
+  MAX_MESSAGE_LENGTH,
+  MAX_RELATION_TAG_LENGTH,
+  RELATION_TAGS,
+} from "@/types/database";
 import { SafeImage, FALLBACK_IMAGE_SRC } from "@/components/ui/SafeImage";
 import { processDualImage } from "@/lib/imageProcessor";
 import { uploadWithProgress } from "@/lib/retryFetch";
@@ -45,7 +51,7 @@ export default function AdminPage() {
   // Create modal state
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createName, setCreateName] = useState("");
-  const [createTag, setCreateTag] = useState<string>("CS Friend");
+  const [createTag, setCreateTag] = useState<string>(RELATION_TAGS[0]);
   const [createMessage, setCreateMessage] = useState("");
   const [createFile, setCreateFile] = useState<File | null>(null);
   const [creating, setCreating] = useState(false);
@@ -285,9 +291,9 @@ export default function AdminPage() {
             <ArrowLeft className="w-4 h-4" />
             กลับหน้าหลัก
           </Link>
-          <div className="flex items-center gap-1.5 font-mono text-xs text-emerald-400">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-400">
             <Shield className="w-4 h-4" />
-            <span>/admin</span>
+            <span>ผู้ดูแลระบบ</span>
           </div>
         </div>
       </header>
@@ -298,19 +304,19 @@ export default function AdminPage() {
             onSubmit={handleLogin}
             className="max-w-sm mx-auto rounded-xl border border-slate-800 bg-[#0d131f] p-6 space-y-4 mt-8"
           >
-            <div className="flex items-center gap-2 text-emerald-400 font-mono text-xs">
+            <div className="flex items-center gap-2 text-emerald-400 text-xs font-medium">
               <Lock className="w-4 h-4" />
-              <span>&gt;_ sudo auth --admin</span>
+              <span>ยืนยันตัวตนผู้ดูแลระบบ</span>
             </div>
             <h1 className="text-base font-semibold text-slate-100">
-              Admin CRUD Console
+              จัดการข้อมูลสมุดอวยพร
             </h1>
             <input
               type="password"
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="กรอก ADMIN_PASSWORD"
+              placeholder="กรอกรหัสผ่านผู้ดูแล"
               className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3.5 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
             />
             {errorMsg && <p className="text-xs text-rose-400">{errorMsg}</p>}
@@ -331,8 +337,8 @@ export default function AdminPage() {
                 <h1 className="text-base font-semibold text-slate-100">
                   จัดการข้อมูลทั้งหมด ({entries.length})
                 </h1>
-                <p className="font-mono text-[11px] text-slate-400">
-                  visible: {visibleCount} | hidden: {hiddenCount}
+                <p className="text-[11px] text-slate-400">
+                  แสดงอยู่: {visibleCount} · ซ่อนอยู่: {hiddenCount}
                 </p>
               </div>
 
@@ -371,13 +377,17 @@ export default function AdminPage() {
                   <button
                     key={mode}
                     onClick={() => setFilterMode(mode)}
-                    className={`px-3 py-2 rounded-lg font-mono text-xs border transition ${
+                    className={`px-3 py-2 rounded-lg text-xs border transition ${
                       filterMode === mode
                         ? "bg-emerald-500/15 border-emerald-500/60 text-emerald-300"
                         : "bg-[#0d131f] border-slate-800 text-slate-400 hover:border-slate-700"
                     }`}
                   >
-                    {mode}
+                    {mode === "all"
+                      ? "ทั้งหมด"
+                      : mode === "visible"
+                      ? "แสดงอยู่"
+                      : "ซ่อนอยู่"}
                   </button>
                 ))}
               </div>
@@ -411,7 +421,7 @@ export default function AdminPage() {
                             : "text-amber-300 border-amber-500/30 bg-amber-500/10"
                         }`}
                       >
-                        {entry.is_visible ? "VISIBLE" : "HIDDEN"}
+                        {entry.is_visible ? "แสดง" : "ซ่อน"}
                       </span>
                     </div>
                     {entry.relation_tag && (
@@ -480,8 +490,8 @@ export default function AdminPage() {
             className="w-full max-w-md rounded-xl border border-slate-800 bg-[#0d131f] p-5 space-y-4"
           >
             <div className="flex items-center justify-between">
-              <span className="font-mono text-xs text-emerald-400">
-                &gt;_ edit_entry
+              <span className="text-xs font-semibold text-emerald-400">
+                แก้ไขรายการ
               </span>
               <button
                 type="button"
@@ -493,41 +503,47 @@ export default function AdminPage() {
             </div>
 
             <div>
-              <label className="block font-mono text-xs text-slate-300 mb-1">
-                guest_name
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                ชื่อผู้ส่ง
               </label>
               <input
                 type="text"
                 required
-                maxLength={60}
+                maxLength={MAX_GUEST_NAME_LENGTH}
                 value={editName}
-                onChange={(e) => setEditName(e.target.value)}
+                onChange={(e) =>
+                  setEditName(e.target.value.slice(0, MAX_GUEST_NAME_LENGTH))
+                }
                 className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
 
             <div>
-              <label className="block font-mono text-xs text-slate-300 mb-1">
-                relation_tag
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                ความสัมพันธ์
               </label>
               <input
                 type="text"
-                maxLength={30}
+                maxLength={MAX_RELATION_TAG_LENGTH}
                 value={editTag}
-                onChange={(e) => setEditTag(e.target.value)}
+                onChange={(e) =>
+                  setEditTag(e.target.value.slice(0, MAX_RELATION_TAG_LENGTH))
+                }
                 className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
 
             <div>
-              <label className="block font-mono text-xs text-slate-300 mb-1">
-                message
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                คำอวยพร ({editMessage.length}/{MAX_MESSAGE_LENGTH})
               </label>
               <textarea
                 rows={3}
-                maxLength={500}
+                maxLength={MAX_MESSAGE_LENGTH}
                 value={editMessage}
-                onChange={(e) => setEditMessage(e.target.value)}
+                onChange={(e) =>
+                  setEditMessage(e.target.value.slice(0, MAX_MESSAGE_LENGTH))
+                }
                 className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500 resize-none"
               />
             </div>
@@ -539,7 +555,7 @@ export default function AdminPage() {
                 onChange={(e) => setEditVisible(e.target.checked)}
                 className="accent-emerald-500"
               />
-              แสดงบนบอร์ดสาธารณะ (is_visible)
+              แสดงบนบอร์ดสาธารณะ
             </label>
 
             <div className="flex gap-2 pt-1">
@@ -575,8 +591,8 @@ export default function AdminPage() {
             className="w-full max-w-md rounded-xl border border-slate-800 bg-[#0d131f] p-5 space-y-4"
           >
             <div className="flex items-center justify-between">
-              <span className="font-mono text-xs text-emerald-400">
-                &gt;_ create_entry
+              <span className="text-xs font-semibold text-emerald-400">
+                เพิ่มรายการใหม่
               </span>
               <button
                 type="button"
@@ -588,8 +604,8 @@ export default function AdminPage() {
             </div>
 
             <div>
-              <label className="block font-mono text-xs text-slate-300 mb-1">
-                photo (optional — ใช้ภาพ default หากไม่เลือก)
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                รูปภาพ (ไม่บังคับ — ใช้ภาพเริ่มต้นหากไม่เลือก)
               </label>
               <input
                 type="file"
@@ -600,22 +616,24 @@ export default function AdminPage() {
             </div>
 
             <div>
-              <label className="block font-mono text-xs text-slate-300 mb-1">
-                guest_name *
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                ชื่อผู้ส่ง *
               </label>
               <input
                 type="text"
                 required
-                maxLength={60}
+                maxLength={MAX_GUEST_NAME_LENGTH}
                 value={createName}
-                onChange={(e) => setCreateName(e.target.value)}
+                onChange={(e) =>
+                  setCreateName(e.target.value.slice(0, MAX_GUEST_NAME_LENGTH))
+                }
                 className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
 
             <div>
-              <label className="block font-mono text-xs text-slate-300 mb-1">
-                relation_tag
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                ความสัมพันธ์
               </label>
               <select
                 value={createTag}
@@ -631,14 +649,16 @@ export default function AdminPage() {
             </div>
 
             <div>
-              <label className="block font-mono text-xs text-slate-300 mb-1">
-                message
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                คำอวยพร ({createMessage.length}/{MAX_MESSAGE_LENGTH})
               </label>
               <textarea
                 rows={3}
-                maxLength={500}
+                maxLength={MAX_MESSAGE_LENGTH}
                 value={createMessage}
-                onChange={(e) => setCreateMessage(e.target.value)}
+                onChange={(e) =>
+                  setCreateMessage(e.target.value.slice(0, MAX_MESSAGE_LENGTH))
+                }
                 className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500 resize-none"
               />
             </div>

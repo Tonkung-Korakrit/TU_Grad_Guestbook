@@ -25,12 +25,19 @@ export interface NewGuestbookEntry {
   client_fingerprint?: string | null;
 }
 
+export const MAX_GUEST_NAME_LENGTH = 100;
+export const MAX_RELATION_TAG_LENGTH = 30;
+export const MAX_MESSAGE_LENGTH = 150;
+
 export const RELATION_TAGS = [
-  "CS Friend",
+  "Friend-CSTU",
+  "Sis-CSTU",
+  "Bro-CSTU",
   "Senior / Junior",
+  "Friend",
+  "Bestie",
   "Family",
   "Professor",
-  "Bestie",
   "Other",
 ] as const;
 

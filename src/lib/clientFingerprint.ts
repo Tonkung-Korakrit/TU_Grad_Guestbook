@@ -2,7 +2,7 @@ const FINGERPRINT_KEY = "grad_guestbook_fp";
 const LAST_UPLOAD_KEY = "grad_guestbook_last_upload";
 const LIKED_ENTRIES_KEY = "grad_guestbook_liked_ids";
 const MY_LATEST_ENTRY_KEY = "grad_guestbook_my_latest_entry";
-const COOLDOWN_MS = 30_000;
+const COOLDOWN_MS = 10_000;
 
 export function getClientFingerprint(): string {
   if (typeof window === "undefined") return "server";

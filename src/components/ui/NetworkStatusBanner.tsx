@@ -98,7 +98,7 @@ export function NetworkStatusBanner({
           <div className="flex items-center gap-2">
             <WifiOff className="w-4 h-4 shrink-0 text-amber-400" />
             <span>
-              <strong className="font-mono">[OFFLINE]</strong> ไม่มีสัญญาณ —
+              <strong>[ออฟไลน์]</strong> ไม่มีสัญญาณ —
               รูปที่ถ่ายจะถูกเก็บในคิวและอัปโหลดให้อัตโนมัติเมื่อมีเน็ต
             </span>
           </div>
@@ -117,8 +117,8 @@ export function NetworkStatusBanner({
 
       {pendingCount > 0 && (
         <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
-          <span className="font-mono">
-            &gt; queue: {pendingCount} item(s) waiting to sync
+          <span>
+            ค้างอัปโหลด {pendingCount} รายการ
           </span>
           {isOnline && (
             <button

@@ -51,7 +51,7 @@ export async function runStage2OriginalUpload(
   >
 ): Promise<string | null> {
   try {
-    callbacks?.onStatusText?.("Uploading HD backup in background...");
+    callbacks?.onStatusText?.("กำลังสำรองไฟล์ความชัดสูง...");
     const { presignedUrl, storageKey } = await requestPresignedUrl({
       stage: "original",
       contentType: originalType || "image/jpeg",
@@ -135,14 +135,14 @@ export async function executeTwoStageUpload(
 
   try {
     // Stage 1: Upload fast thumbnail (~200-300 KB) & insert into Supabase
-    callbacks?.onStatusText?.("Requesting upload slot...");
+    callbacks?.onStatusText?.("กำลังขอสิทธิ์อัปโหลด...");
     const thumbPresign = await requestPresignedUrl({
       stage: "thumb",
       contentType: input.thumbType || "image/webp",
       fileSize: input.thumbBlob.size,
     });
 
-    callbacks?.onStatusText?.("Uploading fast preview...");
+    callbacks?.onStatusText?.("กำลังอัปโหลดภาพ...");
     await uploadWithProgress(
       thumbPresign.presignedUrl,
       input.thumbBlob,
@@ -153,11 +153,11 @@ export async function executeTwoStageUpload(
         baseDelayMs: 1000,
         timeoutMs: 30_000,
         onRetry: (attempt) =>
-          callbacks?.onStatusText?.(`Unstable network, retrying (${attempt}/3)...`),
+          callbacks?.onStatusText?.(`สัญญาณไม่เสถียร กำลังลองใหม่ (${attempt}/3)...`),
       }
     );
 
-    callbacks?.onStatusText?.("Publishing to live board...");
+    callbacks?.onStatusText?.("กำลังเผยแพร่ขึ้นบอร์ด...");
     const { data, error } = await supabase
       .from("guestbook_entries")
       .insert({

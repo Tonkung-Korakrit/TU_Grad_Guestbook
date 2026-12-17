@@ -7,9 +7,9 @@ export default function OfflinePage() {
   return (
     <main className="min-h-screen flex items-center justify-center p-6">
       <div className="max-w-md w-full rounded-2xl border border-slate-800 bg-[#0f1624] p-6 shadow-2xl space-y-5">
-        <div className="flex items-center gap-3 text-amber-400 font-mono text-sm">
+        <div className="flex items-center gap-3 text-amber-400 text-sm font-medium">
           <WifiOff className="w-5 h-5 shrink-0" />
-          <span>&gt; status: OFFLINE_MODE</span>
+          <span>โหมดออฟไลน์</span>
         </div>
 
         <h1 className="text-xl font-bold text-slate-100">

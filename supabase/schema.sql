@@ -5,9 +5,9 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 CREATE TABLE IF NOT EXISTS guestbook_entries (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    guest_name VARCHAR(60) NOT NULL CHECK (char_length(trim(guest_name)) > 0 AND char_length(guest_name) <= 60),
+    guest_name VARCHAR(100) NOT NULL CHECK (char_length(trim(guest_name)) > 0 AND char_length(guest_name) <= 100),
     relation_tag VARCHAR(30),
-    message TEXT CHECK (message IS NULL OR char_length(message) <= 500),
+    message TEXT CHECK (message IS NULL OR char_length(message) <= 150),
     thumb_image_url TEXT NOT NULL,
     original_image_url TEXT,
     thumb_storage_key TEXT NOT NULL,
@@ -58,8 +58,8 @@ FOR INSERT
 TO anon, authenticated
 WITH CHECK (
     is_visible = TRUE
-    AND char_length(trim(guest_name)) BETWEEN 1 AND 60
-    AND (message IS NULL OR char_length(message) <= 500)
+    AND char_length(trim(guest_name)) BETWEEN 1 AND 100
+    AND (message IS NULL OR char_length(message) <= 150)
 );
 
 -- Enable Supabase Realtime for live gallery updates

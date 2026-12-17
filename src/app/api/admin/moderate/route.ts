@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { deleteR2Object } from "@/lib/r2";
+import {
+  MAX_GUEST_NAME_LENGTH,
+  MAX_MESSAGE_LENGTH,
+} from "@/types/database";
 
 function isAuthorized(req: NextRequest): boolean {
   const expected = process.env.ADMIN_PASSWORD;
@@ -54,9 +58,9 @@ export async function POST(req: NextRequest) {
     };
 
     const guestName = body.guest_name?.trim() || "";
-    if (!guestName || guestName.length > 60) {
+    if (!guestName || guestName.length > MAX_GUEST_NAME_LENGTH) {
       return NextResponse.json(
-        { error: "guest_name is required (1-60 chars)." },
+        { error: `guest_name is required (1-${MAX_GUEST_NAME_LENGTH} chars).` },
         { status: 400 }
       );
     }
@@ -65,9 +69,9 @@ export async function POST(req: NextRequest) {
       body.message !== undefined && body.message !== null
         ? body.message.trim() || null
         : null;
-    if (message && message.length > 500) {
+    if (message && message.length > MAX_MESSAGE_LENGTH) {
       return NextResponse.json(
-        { error: "message max length is 500 chars." },
+        { error: `message max length is ${MAX_MESSAGE_LENGTH} chars.` },
         { status: 400 }
       );
     }
@@ -132,9 +136,9 @@ export async function PATCH(req: NextRequest) {
 
     if (body.guest_name !== undefined) {
       const trimmed = body.guest_name.trim();
-      if (!trimmed || trimmed.length > 60) {
+      if (!trimmed || trimmed.length > MAX_GUEST_NAME_LENGTH) {
         return NextResponse.json(
-          { error: "guest_name must be 1-60 chars." },
+          { error: `guest_name must be 1-${MAX_GUEST_NAME_LENGTH} chars.` },
           { status: 400 }
         );
       }
@@ -147,9 +151,9 @@ export async function PATCH(req: NextRequest) {
 
     if (body.message !== undefined) {
       const msg = body.message?.trim() || null;
-      if (msg && msg.length > 500) {
+      if (msg && msg.length > MAX_MESSAGE_LENGTH) {
         return NextResponse.json(
-          { error: "message max length is 500 chars." },
+          { error: `message max length is ${MAX_MESSAGE_LENGTH} chars.` },
           { status: 400 }
         );
       }

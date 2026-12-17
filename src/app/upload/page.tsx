@@ -15,9 +15,9 @@ export default function UploadPage() {
             <ArrowLeft className="w-4 h-4" />
             กลับไปหน้าแกลเลอรี
           </Link>
-          <div className="flex items-center gap-1.5 font-mono text-xs text-emerald-400">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-400">
             <Terminal className="w-3.5 h-3.5" />
-            <span>/upload</span>
+            <span>ถ่ายรูปอวยพร</span>
           </div>
         </div>
       </header>

@@ -27,8 +27,8 @@ export function LiveUploadToast({
           className="w-11 h-11 rounded-lg object-cover border border-slate-800 shrink-0"
         />
         <div className="min-w-0 flex-1">
-          <p className="text-[10px] font-mono text-emerald-400">
-            &gt;_ new_commit
+          <p className="text-[10px] font-medium text-emerald-400">
+            มีรูปอวยพรใหม่
           </p>
           <p className="text-xs font-semibold text-slate-100 truncate">
             {entry.guest_name}

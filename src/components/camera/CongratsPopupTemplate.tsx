@@ -59,12 +59,12 @@ export function CongratsPopupTemplate({
       <div className="w-full max-w-md rounded-xl border border-slate-800 bg-[#0d131f] shadow-2xl overflow-hidden animate-slide-up my-auto">
         {/* Minimal CS Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800/80 bg-[#090d16]">
-          <span className="font-mono text-xs text-emerald-400">
-            &gt;_ commit: published
+          <span className="text-xs font-semibold text-emerald-400">
+            โพสต์คำอวยพรสำเร็จ
           </span>
-          <span className="inline-flex items-center gap-1 font-mono text-[11px] text-emerald-400">
+          <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400">
             <Check className="w-3.5 h-3.5" />
-            OK
+            เรียบร้อย
           </span>
         </div>
 
@@ -99,16 +99,16 @@ export function CongratsPopupTemplate({
           )}
 
           {/* Stage 2 HD Backup Status */}
-          <div className="flex items-center justify-between text-xs font-mono text-slate-400 border border-slate-800/80 rounded-lg px-3 py-2 bg-[#090d16]">
+          <div className="flex items-center justify-between text-xs text-slate-400 border border-slate-800/80 rounded-lg px-3 py-2 bg-[#090d16]">
             {stage2Done ? (
               <span className="inline-flex items-center gap-1.5 text-emerald-400">
                 <Check className="w-3.5 h-3.5" />
-                HD original synced
+                สำรองไฟล์ความชัดสูงขึ้น Cloud แล้ว
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-slate-300">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
-                Syncing HD... {stage2Progress}%
+                กำลังสำรองไฟล์ความชัดสูง... {stage2Progress}%
               </span>
             )}
           </div>

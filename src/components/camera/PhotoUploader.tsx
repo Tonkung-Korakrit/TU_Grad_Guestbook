@@ -25,7 +25,13 @@ import {
   setMyLatestEntryId,
 } from "@/lib/clientFingerprint";
 import { executeTwoStageUpload } from "@/lib/uploadPipeline";
-import { GuestbookEntry, RELATION_TAGS } from "@/types/database";
+import {
+  GuestbookEntry,
+  MAX_GUEST_NAME_LENGTH,
+  MAX_MESSAGE_LENGTH,
+  MAX_RELATION_TAG_LENGTH,
+  RELATION_TAGS,
+} from "@/types/database";
 import { CongratsPopupTemplate } from "./CongratsPopupTemplate";
 
 export function PhotoUploader() {
@@ -39,7 +45,8 @@ export function PhotoUploader() {
   const [savedLocally, setSavedLocally] = useState(false);
 
   const [guestName, setGuestName] = useState("");
-  const [relationTag, setRelationTag] = useState<string>("CS Friend");
+  const [relationTag, setRelationTag] = useState<string>(RELATION_TAGS[0]);
+  const [customRelationTag, setCustomRelationTag] = useState("");
   const [message, setMessage] = useState("");
 
   const [uploading, setUploading] = useState(false);
@@ -139,8 +146,14 @@ export function PhotoUploader() {
       return;
     }
 
-    if (!guestName.trim()) {
-      setErrorMsg("กรุณาใส่ชื่อหรือชื่อเล่นของคุณ");
+    if (!guestName.trim() || guestName.trim().length > MAX_GUEST_NAME_LENGTH) {
+      setErrorMsg(`กรุณาใส่ชื่อหรือชื่อเล่น (ไม่เกิน ${MAX_GUEST_NAME_LENGTH} ตัวอักษร)`);
+      return;
+    }
+
+    const normalizedMessage = message.replace(/\n{3,}/g, "\n\n").trim();
+    if (normalizedMessage.length > MAX_MESSAGE_LENGTH) {
+      setErrorMsg(`คำอวยพรต้องไม่เกิน ${MAX_MESSAGE_LENGTH} ตัวอักษร`);
       return;
     }
 
@@ -154,14 +167,19 @@ export function PhotoUploader() {
     setStage1Progress(5);
     setStage2Progress(0);
     setStage2Done(false);
-    setStatusText("Preparing upload...");
+    setStatusText("กำลังเตรียมอัปโหลด...");
+
+    const finalRelationTag =
+      relationTag === "Other" && customRelationTag.trim()
+        ? customRelationTag.trim().slice(0, MAX_RELATION_TAG_LENGTH)
+        : relationTag;
 
     try {
       const result = await executeTwoStageUpload(
         {
-          guestName: guestName.trim(),
-          relationTag,
-          message: message.trim() || null,
+          guestName: guestName.trim().slice(0, MAX_GUEST_NAME_LENGTH),
+          relationTag: finalRelationTag,
+          message: normalizedMessage || null,
           thumbBlob: processed.thumbnail,
           thumbType: processed.thumbnail.type || "image/webp",
           originalBlob: processed.original,
@@ -173,7 +191,7 @@ export function PhotoUploader() {
           onStage1Complete: (entry) => {
             recordUploadTimestamp();
             setMyLatestEntryId(entry.id);
-            setCooldownSec(30);
+            setCooldownSec(10);
             setPublishedEntry(entry);
           },
           onStage2Progress: (pct) => setStage2Progress(pct),
@@ -189,7 +207,7 @@ export function PhotoUploader() {
 
       if (result.queuedOffline) {
         recordUploadTimestamp();
-        setCooldownSec(30);
+        setCooldownSec(10);
         setQueuedOfflineNotice(true);
       }
     } catch (err) {
@@ -224,14 +242,11 @@ export function PhotoUploader() {
       {!rawFile ? (
         <div className="rounded-xl border border-slate-800 bg-[#0d131f] p-6 text-center space-y-5">
           <div className="space-y-1.5">
-            <p className="font-mono text-xs text-emerald-400">
-              &gt;_ capture.init()
-            </p>
             <h2 className="text-base font-semibold text-slate-100">
               ถ่ายรูปหรือเลือกรูปมาร่วมยินดี
             </h2>
             <p className="text-xs text-slate-400">
-              ย่อไฟล์อัตโนมัติให้ส่งไวแม้เน็ตช้า พร้อมสำรองไฟล์ HD ขึ้น Cloud
+              ย่อไฟล์อัตโนมัติให้ส่งไวแม้เน็ตช้า พร้อมสำรองไฟล์ความชัดสูงขึ้น Cloud
             </p>
           </div>
 
@@ -300,16 +315,16 @@ export function PhotoUploader() {
                 {compressing ? (
                   <span className="flex items-center gap-1.5 text-slate-300">
                     <Loader2 className="w-3 h-3 animate-spin text-emerald-400" />
-                    Compressing...
+                    กำลังย่อขนาดรูป...
                   </span>
                 ) : processed ? (
                   <>
-                    <span>raw: {formatBytes(processed.rawSize)}</span>
+                    <span>ต้นฉบับ: {formatBytes(processed.rawSize)}</span>
                     <span className="text-emerald-400">
-                      fast: {formatBytes(processed.thumbSize)}
+                      ส่งไว: {formatBytes(processed.thumbSize)}
                     </span>
                     <span className="text-slate-300">
-                      hd: {formatBytes(processed.originalSize)}
+                      HD: {formatBytes(processed.originalSize)}
                     </span>
                   </>
                 ) : null}
@@ -320,23 +335,36 @@ export function PhotoUploader() {
           {/* Guest Details Form */}
           <div className="rounded-xl border border-slate-800 bg-[#0d131f] p-4 space-y-4">
             <div>
-              <label className="block font-mono text-xs text-slate-300 mb-1.5">
-                guest_name <span className="text-rose-400">*</span>
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-xs font-medium text-slate-300">
+                  ชื่อ / ชื่อเล่น <span className="text-rose-400">*</span>
+                </label>
+                <span
+                  className={`font-mono text-[10px] ${
+                    guestName.length >= MAX_GUEST_NAME_LENGTH
+                      ? "text-amber-400"
+                      : "text-slate-500"
+                  }`}
+                >
+                  {guestName.length}/{MAX_GUEST_NAME_LENGTH}
+                </span>
+              </div>
               <input
                 type="text"
                 required
-                maxLength={60}
+                maxLength={MAX_GUEST_NAME_LENGTH}
                 value={guestName}
-                onChange={(e) => setGuestName(e.target.value)}
+                onChange={(e) =>
+                  setGuestName(e.target.value.slice(0, MAX_GUEST_NAME_LENGTH))
+                }
                 placeholder="ชื่อ / ชื่อเล่นของคุณ"
                 className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500 transition"
               />
             </div>
 
             <div>
-              <label className="block font-mono text-xs text-slate-300 mb-1.5">
-                relation_tag
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                ความสัมพันธ์
               </label>
               <div className="flex flex-wrap gap-1.5">
                 {RELATION_TAGS.map((tag) => {
@@ -357,22 +385,44 @@ export function PhotoUploader() {
                   );
                 })}
               </div>
+              {relationTag === "Other" && (
+                <input
+                  type="text"
+                  maxLength={MAX_RELATION_TAG_LENGTH}
+                  value={customRelationTag}
+                  onChange={(e) =>
+                    setCustomRelationTag(
+                      e.target.value.slice(0, MAX_RELATION_TAG_LENGTH)
+                    )
+                  }
+                  placeholder="ระบุความสัมพันธ์เพิ่มเติม (ไม่บังคับ)"
+                  className="mt-2 w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500 transition"
+                />
+              )}
             </div>
 
             <div>
-              <label className="block font-mono text-xs text-slate-300 mb-1.5">
-                message
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                คำอวยพร
               </label>
               <textarea
                 rows={3}
-                maxLength={500}
+                maxLength={MAX_MESSAGE_LENGTH}
                 value={message}
-                onChange={(e) => setMessage(e.target.value)}
+                onChange={(e) =>
+                  setMessage(e.target.value.slice(0, MAX_MESSAGE_LENGTH))
+                }
                 placeholder="เขียนคำอวยพรสั้นๆ..."
                 className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500 transition resize-none"
               />
-              <p className="text-right font-mono text-[10px] text-slate-500 mt-1">
-                {message.length}/500
+              <p
+                className={`text-right font-mono text-[10px] mt-1 ${
+                  message.length >= MAX_MESSAGE_LENGTH
+                    ? "text-amber-400"
+                    : "text-slate-500"
+                }`}
+              >
+                {message.length}/{MAX_MESSAGE_LENGTH}
               </p>
             </div>
           </div>
