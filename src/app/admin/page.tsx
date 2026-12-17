@@ -510,9 +510,7 @@ export default function AdminPage() {
                 required
                 maxLength={MAX_GUEST_NAME_LENGTH}
                 value={editName}
-                onChange={(e) =>
-                  setEditName(e.target.value.slice(0, MAX_GUEST_NAME_LENGTH))
-                }
+                onChange={(e) => setEditName(e.target.value)}
                 className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -525,9 +523,7 @@ export default function AdminPage() {
                 type="text"
                 maxLength={MAX_RELATION_TAG_LENGTH}
                 value={editTag}
-                onChange={(e) =>
-                  setEditTag(e.target.value.slice(0, MAX_RELATION_TAG_LENGTH))
-                }
+                onChange={(e) => setEditTag(e.target.value)}
                 className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -540,9 +536,7 @@ export default function AdminPage() {
                 rows={3}
                 maxLength={MAX_MESSAGE_LENGTH}
                 value={editMessage}
-                onChange={(e) =>
-                  setEditMessage(e.target.value.slice(0, MAX_MESSAGE_LENGTH))
-                }
+                onChange={(e) => setEditMessage(e.target.value)}
                 className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500 resize-none"
               />
             </div>
@@ -623,9 +617,7 @@ export default function AdminPage() {
                 required
                 maxLength={MAX_GUEST_NAME_LENGTH}
                 value={createName}
-                onChange={(e) =>
-                  setCreateName(e.target.value.slice(0, MAX_GUEST_NAME_LENGTH))
-                }
+                onChange={(e) => setCreateName(e.target.value)}
                 className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -655,9 +647,7 @@ export default function AdminPage() {
                 rows={3}
                 maxLength={MAX_MESSAGE_LENGTH}
                 value={createMessage}
-                onChange={(e) =>
-                  setCreateMessage(e.target.value.slice(0, MAX_MESSAGE_LENGTH))
-                }
+                onChange={(e) => setCreateMessage(e.target.value)}
                 className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500 resize-none"
               />
             </div>

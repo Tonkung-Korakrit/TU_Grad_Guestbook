@@ -33,7 +33,7 @@ export const RELATION_TAGS = [
   "Friend-CSTU",
   "Sis-CSTU",
   "Bro-CSTU",
-  "My Friend",
+  "My-Friend",
   "Ivy-chan",
   "Family",
   "Professor",

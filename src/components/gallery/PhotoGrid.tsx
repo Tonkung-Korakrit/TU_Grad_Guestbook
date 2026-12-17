@@ -710,7 +710,7 @@ export function PhotoGrid({
             href="/upload"
             aria-label="ถ่ายรูป"
             title="ถ่ายรูป"
-            className="pointer-events-auto inline-flex items-center justify-center w-16 h-16 rounded-full bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 ring-4 ring-[#090d16] shadow-[0_8px_28px_rgba(16,185,129,0.45)] transition"
+            className="pointer-events-auto inline-flex items-center justify-center w-16 h-16 rounded-full bg-gradient-to-br from-emerald-400 to-teal-500 hover:from-emerald-300 hover:to-teal-400 hover:-translate-y-0.5 active:scale-95 text-slate-950 shadow-[0_14px_32px_rgba(0,0,0,0.9),0_6px_22px_rgba(16,185,129,0.45)] transition"
           >
             <Camera className="w-7 h-7" />
           </Link>

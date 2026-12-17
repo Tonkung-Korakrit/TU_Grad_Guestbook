@@ -6,14 +6,14 @@ import {
   Camera,
   ImagePlus,
   Download,
-  Send,
   Loader2,
   Check,
   AlertCircle,
   WifiOff,
   RotateCcw,
-  Sparkles,
+  Maximize2,
 } from "lucide-react";
+import { FullscreenImageModal } from "@/components/ui/ZoomableImageViewer";
 import {
   DualProcessedImages,
   formatBytes,
@@ -63,6 +63,7 @@ export function PhotoUploader() {
     null
   );
   const [queuedOfflineNotice, setQueuedOfflineNotice] = useState(false);
+  const [showFullPreview, setShowFullPreview] = useState(false);
 
   useEffect(() => {
     const initTimer = setTimeout(() => {
@@ -236,7 +237,7 @@ export function PhotoUploader() {
   };
 
   return (
-    <div className="w-full max-w-md mx-auto px-4 py-5">
+    <div className="w-full max-w-md mx-auto flex-1 min-h-0 flex flex-col px-4 py-3">
       <input
         ref={cameraInputRef}
         type="file"
@@ -255,32 +256,31 @@ export function PhotoUploader() {
 
       {!rawFile ? (
         /* Centered Inviting Capture Modal */
-        <div className="relative">
+        <div className="flex-1 flex items-center justify-center overflow-y-auto py-2">
+          <div className="relative w-full">
           <div
             aria-hidden="true"
             className="pointer-events-none absolute -inset-4 rounded-[36px] bg-emerald-500/10 blur-2xl"
           />
 
           <div className="relative rounded-3xl border border-white/10 bg-[#0d131f]/95 backdrop-blur-md p-6 sm:p-8 text-center shadow-[0_24px_70px_rgba(0,0,0,0.9)] space-y-6">
-            {/* Tactile Shutter Visual */}
+            {/* Floating Borderless Camera Button */}
             <button
               type="button"
               onClick={() => cameraInputRef.current?.click()}
               aria-label="เปิดกล้องถ่ายรูป"
-              className="group mx-auto relative w-24 h-24 rounded-full bg-gradient-to-br from-emerald-400 to-teal-500 p-1 shadow-[0_0_40px_rgba(16,185,129,0.35)] hover:shadow-[0_0_52px_rgba(16,185,129,0.55)] active:scale-95 transition"
+              className="group mx-auto w-24 h-24 rounded-full bg-gradient-to-br from-emerald-400 to-teal-500 hover:from-emerald-300 hover:to-teal-400 hover:-translate-y-1 active:scale-95 flex items-center justify-center text-slate-950 shadow-[0_18px_42px_rgba(0,0,0,0.85),0_8px_28px_rgba(16,185,129,0.45)] transition"
             >
-              <span className="w-full h-full rounded-full bg-[#090d16] flex items-center justify-center border-2 border-emerald-400/70 group-hover:bg-emerald-500/15 transition">
-                <Camera className="w-9 h-9 text-emerald-400 group-hover:scale-110 transition-transform" />
-              </span>
+              <Camera className="w-10 h-10 group-hover:scale-110 transition-transform" />
             </button>
 
             <div className="space-y-2">
               <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 px-3 py-1 text-[11px] text-emerald-300 font-medium">
-                <Sparkles className="w-3 h-3" />
+                {/* <Sparkles className="w-3 h-3" /> */}
                 <span>เก็บภาพความทรงจำวันรับปริญญา</span>
               </div>
               <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-                ถ่ายรูปมาร่วมยินดีกัน!
+                มาถ่ายรูปร่วมยินดีกันเตอะ !!!
               </h1>
               <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
                 แตะปุ่มด้านล่างเพื่อเปิดกล้องถ่ายรูป หรือเลือกรูปจากอัลบั้ม
@@ -310,17 +310,22 @@ export function PhotoUploader() {
             </div>
           </div>
         </div>
+        </div>
       ) : (
-        /* Post-Capture Preview & Form Card */
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {/* Sleek Floating Photo Preview Card */}
-          <div className="rounded-3xl border border-white/10 bg-[#0d131f] shadow-[0_20px_50px_rgba(0,0,0,0.85)] overflow-hidden">
-            <div className="relative bg-[#05070c] h-[38dvh] min-h-[240px] max-h-[380px] flex items-center justify-center overflow-hidden">
+        /* Fixed Photo Preview + Independently Scrollable Details Box */
+        <form
+          onSubmit={handleSubmit}
+          className="flex-1 min-h-0 flex flex-col gap-3"
+        >
+          {/* Fixed Photo Preview Card (never scrolls away) */}
+          <div className="shrink-0 rounded-3xl border border-white/10 bg-[#0d131f] shadow-[0_20px_50px_rgba(0,0,0,0.85)] overflow-hidden">
+            <div className="relative bg-[#05070c] h-[28dvh] min-h-[180px] max-h-[260px] flex items-center justify-center overflow-hidden">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={previewUrl}
                 alt="ภาพตัวอย่าง"
-                className="w-full h-full object-contain"
+                onClick={() => setShowFullPreview(true)}
+                className="w-full h-full object-contain cursor-zoom-in"
               />
 
               {/* Top-left Compression Status Pill */}
@@ -348,14 +353,25 @@ export function PhotoUploader() {
                 <RotateCcw className="w-3.5 h-3.5" />
                 ถ่ายใหม่
               </button>
+
+              {/* Bottom-right Fullscreen 100% Preview Button */}
+              <button
+                type="button"
+                onClick={() => setShowFullPreview(true)}
+                aria-label="ดูภาพเต็มขนาด"
+                title="ดูภาพเต็มขนาด 100%"
+                className="absolute bottom-3 right-3 z-10 p-2 rounded-full bg-black/65 hover:bg-black/90 backdrop-blur-md border border-white/15 text-white/90 transition"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
             </div>
 
             {/* Instant Save to Device Bar */}
-            <div className="p-3 bg-[#090d16]/90 border-t border-white/10 flex items-center justify-between gap-2">
+            <div className="p-2.5 bg-[#090d16]/90 border-t border-white/10">
               <button
                 type="button"
                 onClick={handleSaveOriginalLocally}
-                className={`w-full flex items-center justify-center gap-2 rounded-xl py-2.5 px-3 text-xs font-semibold transition ${
+                className={`w-full flex items-center justify-center gap-2 rounded-xl py-2 px-3 text-xs font-semibold transition ${
                   savedLocally
                     ? "bg-emerald-500/15 border border-emerald-500/40 text-emerald-300"
                     : "bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200"
@@ -376,8 +392,8 @@ export function PhotoUploader() {
             </div>
           </div>
 
-          {/* Sleek Details Card */}
-          <div className="rounded-3xl border border-white/10 bg-[#0d131f] p-5 space-y-4 shadow-xl">
+          {/* Scrollable Form Details Box Only */}
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-4 rounded-3xl border border-white/10 bg-[#0d131f] p-4 sm:p-5 shadow-xl">
             <div>
               <div className="flex items-center justify-between mb-1.5">
                 <label className="text-xs font-semibold text-slate-200">
@@ -398,10 +414,8 @@ export function PhotoUploader() {
                 required
                 maxLength={MAX_GUEST_NAME_LENGTH}
                 value={guestName}
-                onChange={(e) =>
-                  setGuestName(e.target.value.slice(0, MAX_GUEST_NAME_LENGTH))
-                }
-                placeholder="เช่น ปอนด์ CSTU, แม่, อ.สมชาย"
+                onChange={(e) => setGuestName(e.target.value)}
+                placeholder="เช่น ต้นคุง CSTU ..."
                 className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition"
               />
             </div>
@@ -434,11 +448,7 @@ export function PhotoUploader() {
                   type="text"
                   maxLength={MAX_RELATION_TAG_LENGTH}
                   value={customRelationTag}
-                  onChange={(e) =>
-                    setCustomRelationTag(
-                      e.target.value.slice(0, MAX_RELATION_TAG_LENGTH)
-                    )
-                  }
+                  onChange={(e) => setCustomRelationTag(e.target.value)}
                   placeholder="ระบุความสัมพันธ์เพิ่มเติม (ไม่บังคับ)"
                   className="mt-2.5 w-full rounded-xl border border-slate-800 bg-[#090d16] px-3.5 py-2 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 transition"
                 />
@@ -464,72 +474,70 @@ export function PhotoUploader() {
                 rows={3}
                 maxLength={MAX_MESSAGE_LENGTH}
                 value={message}
-                onChange={(e) =>
-                  setMessage(e.target.value.slice(0, MAX_MESSAGE_LENGTH))
-                }
+                onChange={(e) => setMessage(e.target.value)}
                 placeholder="เขียนคำอวยพรสั้นๆ ให้บัณฑิต..."
                 className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition resize-none"
               />
             </div>
-          </div>
 
-          {errorMsg && (
-            <div className="flex items-start gap-2 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-200">
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
+            {errorMsg && (
+              <div className="flex items-start gap-2 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
 
-          {queuedOfflineNotice && (
-            <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-3">
-              <div className="flex items-start gap-2.5 text-amber-200 text-xs">
-                <WifiOff className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
-                <div className="space-y-1">
-                  <p className="font-semibold">บันทึกเข้าคิวออฟไลน์เรียบร้อย</p>
-                  <p className="text-amber-200/80">
-                    ระบบจะอัปโหลดขึ้นบอร์ดให้อัตโนมัติทันทีที่มีสัญญาณ
-                  </p>
+            {queuedOfflineNotice && (
+              <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-3">
+                <div className="flex items-start gap-2.5 text-amber-200 text-xs">
+                  <WifiOff className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-semibold">บันทึกเข้าคิวออฟไลน์เรียบร้อย</p>
+                    <p className="text-amber-200/80">
+                      ระบบจะอัปโหลดขึ้นบอร์ดให้อัตโนมัติทันทีที่มีสัญญาณ
+                    </p>
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={resetForm}
+                    className="flex-1 rounded-xl border border-amber-500/40 py-2 text-xs font-medium text-amber-200 hover:bg-amber-500/20 transition"
+                  >
+                    ถ่ายรูปเพิ่ม
+                  </button>
+                  <Link
+                    href="/"
+                    className="flex-1 text-center rounded-xl bg-amber-400 text-slate-950 py-2 text-xs font-semibold hover:bg-amber-300 transition"
+                  >
+                    กลับแกลเลอรี
+                  </Link>
                 </div>
               </div>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={resetForm}
-                  className="flex-1 rounded-xl border border-amber-500/40 py-2 text-xs font-medium text-amber-200 hover:bg-amber-500/20 transition"
-                >
-                  ถ่ายรูปเพิ่ม
-                </button>
-                <Link
-                  href="/"
-                  className="flex-1 text-center rounded-xl bg-amber-400 text-slate-950 py-2 text-xs font-semibold hover:bg-amber-300 transition"
-                >
-                  กลับแกลเลอรี
-                </Link>
-              </div>
-            </div>
-          )}
+            )}
 
-          {uploading && (
-            <div className="rounded-2xl border border-white/10 bg-[#0d131f] p-3.5 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-emerald-400 truncate">{statusText}</span>
-                <span className="font-mono text-slate-300">
-                  {stage1Progress}%
-                </span>
+            {uploading && (
+              <div className="rounded-2xl border border-white/10 bg-[#090d16] p-3 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-emerald-400 truncate">{statusText}</span>
+                  <span className="font-mono text-slate-300">
+                    {stage1Progress}%
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-200"
+                    style={{ width: `${stage1Progress}%` }}
+                  />
+                </div>
               </div>
-              <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-200"
-                  style={{ width: `${stage1Progress}%` }}
-                />
-              </div>
-            </div>
-          )}
+            )}
+          </div>
 
           <button
             type="submit"
             disabled={uploading || compressing || !processed || cooldownSec > 0}
-            className="w-full flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98] text-slate-950 font-bold py-4 px-5 text-sm sm:text-base shadow-lg shadow-emerald-500/25 transition"
+            className="shrink-0 w-full flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98] text-slate-950 font-bold py-3.5 px-5 text-sm sm:text-base shadow-lg shadow-emerald-500/25 transition"
           >
             {uploading ? (
               <>
@@ -545,6 +553,15 @@ export function PhotoUploader() {
             )}
           </button>
         </form>
+      )}
+
+      {showFullPreview && previewUrl && (
+        <FullscreenImageModal
+          src={previewUrl}
+          alt="ภาพตัวอย่างขนาดเต็ม"
+          title="ดูภาพก่อนอัปโหลด (100%)"
+          onClose={() => setShowFullPreview(false)}
+        />
       )}
 
       {publishedEntry && (
