@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
@@ -72,7 +72,7 @@ export function PhotoGrid({
   );
 
   const stripRef = useRef<HTMLDivElement>(null);
-  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const halfRef = useRef<HTMLDivElement>(null);
   const isStripPaused = useRef<boolean>(false);
   const resumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRemainder = useRef<number>(0);
@@ -289,7 +289,21 @@ export function PhotoGrid({
     };
   }, [onCountChange]);
 
-  // Gentle auto-scroll of the bottom thumbnail strip ONLY (Hero photo stays fixed until clicked)
+  // Ensure one loop cycle is wide enough even with 2-3 photos
+  const loopCycle = useMemo(() => {
+    if (entries.length <= 1) return entries;
+    const minItems = 4;
+    const repeats = Math.max(1, Math.ceil(minItems / entries.length));
+    const list: { entry: GuestbookEntry; originalIndex: number }[] = [];
+    for (let r = 0; r < repeats; r++) {
+      entries.forEach((entry, idx) => {
+        list.push({ entry, originalIndex: idx });
+      });
+    }
+    return list;
+  }, [entries]);
+
+  // Seamless infinite loop auto-drift for bottom friendship strip ONLY
   useEffect(() => {
     if (entries.length <= 1 || modalEntry || showAllGrid) return;
 
@@ -301,19 +315,16 @@ export function PhotoGrid({
       lastTime = now;
 
       const el = stripRef.current;
-      if (el && !isStripPaused.current) {
-        const maxScroll = el.scrollWidth - el.clientWidth;
-        if (maxScroll > 8) {
-          // ~28px per second gentle drift
-          scrollRemainder.current += (dt * 28) / 1000;
-          const wholePx = Math.floor(scrollRemainder.current);
-          if (wholePx >= 1) {
-            scrollRemainder.current -= wholePx;
-            if (el.scrollLeft + wholePx >= maxScroll - 1) {
-              el.scrollLeft = 0;
-            } else {
-              el.scrollLeft += wholePx;
-            }
+      const halfWidth = halfRef.current?.offsetWidth ?? 0;
+
+      if (el && halfWidth > 0 && !isStripPaused.current) {
+        scrollRemainder.current += (dt * 32) / 1000;
+        const wholePx = Math.floor(scrollRemainder.current);
+        if (wholePx >= 1) {
+          scrollRemainder.current -= wholePx;
+          el.scrollLeft += wholePx;
+          if (el.scrollLeft >= halfWidth) {
+            el.scrollLeft -= halfWidth;
           }
         }
       }
@@ -333,6 +344,19 @@ export function PhotoGrid({
     resumeTimerRef.current = setTimeout(() => {
       isStripPaused.current = false;
     }, ms);
+  };
+
+  // Seamless manual wrap-around when scrolling manually
+  const handleStripScroll = () => {
+    const el = stripRef.current;
+    const halfWidth = halfRef.current?.offsetWidth ?? 0;
+    if (!el || halfWidth <= 0) return;
+
+    if (el.scrollLeft >= halfWidth) {
+      el.scrollLeft -= halfWidth;
+    } else if (el.scrollLeft <= 1 && isStripPaused.current) {
+      el.scrollLeft += halfWidth;
+    }
   };
 
   const handleToggleLike = async (entryId: string) => {
@@ -390,18 +414,9 @@ export function PhotoGrid({
     }
   };
 
-  // Only update Hero photo when user explicitly clicks a thumbnail
   const selectPhotoByIndex = (idx: number) => {
-    pauseStripBriefly(4000);
+    pauseStripBriefly(3500);
     setHeroIndex(idx);
-    const el = itemRefs.current[idx];
-    if (el) {
-      el.scrollIntoView({
-        behavior: "smooth",
-        block: "nearest",
-        inline: "center",
-      });
-    }
   };
 
   const handleStripWheel = (e: React.WheelEvent<HTMLDivElement>) => {
@@ -436,14 +451,10 @@ export function PhotoGrid({
   if (loading) {
     return (
       <div className="w-full max-w-xl mx-auto px-4 pt-3 pb-4 flex-1 flex flex-col gap-3">
-        <div className="flex-1 min-h-[400px] rounded-3xl bg-slate-900/70 animate-pulse" />
-        <div className="flex gap-3 overflow-hidden">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <div
-              key={i}
-              className="w-20 h-20 rounded-2xl bg-slate-800/80 shrink-0 animate-pulse"
-            />
-          ))}
+        <div className="flex-1 min-h-[380px] rounded-3xl bg-slate-900/70 animate-pulse" />
+        <div className="flex gap-3 overflow-hidden -mt-8 px-2">
+          <div className="w-44 h-28 rounded-2xl bg-slate-800/90 shrink-0 animate-pulse" />
+          <div className="w-44 h-28 rounded-2xl bg-slate-800/90 shrink-0 animate-pulse" />
         </div>
       </div>
     );
@@ -494,9 +505,45 @@ export function PhotoGrid({
   const isCurrentLiked = likedIds.has(current.id);
   const isCurrentMine = current.id === myLatestId;
 
+  const renderFriendshipCard = (
+    entry: GuestbookEntry,
+    originalIndex: number,
+    keyPrefix: string,
+    indexInLoop: number
+  ) => {
+    const isHero = originalIndex === safeHeroIndex;
+    const isMine = entry.id === myLatestId;
+    const tiltClass = indexInLoop % 2 === 0 ? "-rotate-1" : "rotate-1";
+
+    return (
+      <button
+        key={`${keyPrefix}-${entry.id}-${indexInLoop}`}
+        type="button"
+        onClick={() => selectPhotoByIndex(originalIndex)}
+        aria-label={`View photo by ${entry.guest_name}`}
+        className={`relative w-[43vw] max-w-[196px] h-[112px] sm:h-[128px] shrink-0 rounded-2xl overflow-hidden bg-slate-900 shadow-[0_12px_28px_rgba(0,0,0,0.85)] border-2 transition-all duration-200 ${tiltClass} hover:rotate-0 ${
+          isHero
+            ? "border-emerald-400 scale-[1.03] z-10"
+            : "border-[#090d16] ring-1 ring-white/15 opacity-90 hover:opacity-100"
+        }`}
+      >
+        <SafeImage
+          src={entry.thumb_image_url}
+          alt={entry.guest_name}
+          loading="lazy"
+          decoding="async"
+          className="w-full h-full object-cover"
+        />
+        <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/45 to-transparent px-2 py-1.5 text-[11px] font-medium text-white truncate text-left">
+          {isMine ? "YOU" : entry.guest_name}
+        </span>
+      </button>
+    );
+  };
+
   return (
-    <div className="w-full max-w-xl mx-auto px-4 pt-3 pb-5 flex-1 flex flex-col gap-3.5">
-      {/* Taller Floating Borderless Rounded Hero Card (expands to fill remaining screen height) */}
+    <div className="w-full max-w-xl mx-auto px-4 pt-2.5 pb-4 flex-1 flex flex-col">
+      {/* Taller Floating Borderless Rounded Hero Card */}
       <section className="relative flex-1 min-h-[380px] rounded-3xl overflow-hidden bg-[#060910] shadow-[0_24px_60px_-15px_rgba(0,0,0,0.95)] ring-1 ring-white/[0.04] select-none">
         <SafeImage
           key={current.id}
@@ -523,8 +570,8 @@ export function PhotoGrid({
           <Maximize2 className="w-3.5 h-3.5" />
         </button>
 
-        {/* Bottom Black Gradient Fade + Crisp White Text & Minimal Actions */}
-        <div className="absolute inset-x-0 bottom-0 pt-24 pb-4 px-4 sm:px-5 bg-gradient-to-t from-black/95 via-black/60 to-transparent pointer-events-none">
+        {/* Bottom Black Gradient Fade + Crisp White Text (padded for overlapping friendship strip) */}
+        <div className="absolute inset-x-0 bottom-0 pt-24 pb-12 px-4 sm:px-5 bg-gradient-to-t from-black/95 via-black/65 to-transparent pointer-events-none">
           <div className="flex items-end justify-between gap-3 pointer-events-auto">
             <div className="min-w-0 space-y-1 text-white">
               <div className="flex items-center gap-2 flex-wrap">
@@ -594,70 +641,56 @@ export function PhotoGrid({
         </div>
       </section>
 
-      {/* Straight Horizontal Thumbnail Strip (Larger Rounded Cards + Gentle Auto-Drift) */}
-      <section className="shrink-0 space-y-2.5">
-        <div
-          ref={stripRef}
-          onWheel={handleStripWheel}
-          onTouchStart={() => pauseStripBriefly(4000)}
-          onMouseEnter={() => pauseStripBriefly(10000)}
-          onMouseLeave={() => pauseStripBriefly(800)}
-          className="w-full flex items-center gap-3 overflow-x-auto no-scrollbar py-1 px-1"
-        >
-          {entries.map((entry, idx) => {
-            const isHero = idx === safeHeroIndex;
-            const isMine = entry.id === myLatestId;
-            return (
-              <button
-                key={entry.id}
-                ref={(el) => {
-                  itemRefs.current[idx] = el;
-                }}
-                type="button"
-                onClick={() => selectPhotoByIndex(idx)}
-                aria-label={`View photo by ${entry.guest_name}`}
-                className={`relative w-20 h-20 sm:w-24 sm:h-24 shrink-0 rounded-2xl overflow-hidden bg-slate-900 transition-all duration-200 ${
-                  isHero
-                    ? "ring-2 ring-emerald-400 opacity-100 shadow-lg shadow-emerald-500/20"
-                    : "opacity-75 hover:opacity-100"
-                }`}
-              >
-                <SafeImage
-                  src={entry.thumb_image_url}
-                  alt={entry.guest_name}
-                  loading="lazy"
-                  decoding="async"
-                  className="w-full h-full object-cover"
-                />
-                <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent px-1.5 py-1 text-[10px] font-medium text-white truncate text-center">
-                  {isMine ? "YOU" : entry.guest_name}
-                </span>
-              </button>
-            );
-          })}
-
-          {hasMore && (
-            <button
-              type="button"
-              disabled={loadingMore}
-              onClick={() => void fetchPage(entries.length, true)}
-              className="w-20 h-20 sm:w-24 sm:h-24 shrink-0 rounded-2xl bg-[#0d131f] hover:bg-slate-800/80 flex items-center justify-center font-mono text-xs text-emerald-400 transition"
-            >
-              {loadingMore ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <span>+more</span>
+      {/* Overlapping Friendship Collage Strip (Infinite Loop, ~2 large photos visible) */}
+      <section className="relative z-20 -mt-8 shrink-0 space-y-2.5">
+        {entries.length === 1 ? (
+          <div className="flex justify-center py-1">
+            {renderFriendshipCard(entries[0], 0, "single", 0)}
+          </div>
+        ) : (
+          <div
+            ref={stripRef}
+            onScroll={handleStripScroll}
+            onWheel={handleStripWheel}
+            onTouchStart={() => pauseStripBriefly(4000)}
+            onMouseEnter={() => pauseStripBriefly(10000)}
+            onMouseLeave={() => pauseStripBriefly(800)}
+            className="w-full flex items-center overflow-x-auto no-scrollbar py-2"
+          >
+            {/* First half (measured for seamless infinite wrap) */}
+            <div ref={halfRef} className="flex items-center gap-3 pr-3 shrink-0">
+              {(loopCycle as { entry: GuestbookEntry; originalIndex: number }[]).map(
+                ({ entry, originalIndex }, idx) =>
+                  renderFriendshipCard(entry, originalIndex, "a", idx)
               )}
-            </button>
-          )}
-        </div>
+            </div>
+
+            {/* Identical second half for seamless infinite loop */}
+            <div className="flex items-center gap-3 pr-3 shrink-0">
+              {(loopCycle as { entry: GuestbookEntry; originalIndex: number }[]).map(
+                ({ entry, originalIndex }, idx) =>
+                  renderFriendshipCard(entry, originalIndex, "b", idx)
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Bottom Action Bar */}
         <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
-          <div className="min-w-[68px]">
+          <div className="flex items-center gap-2 min-w-[76px]">
             <span>
               [{safeHeroIndex + 1}/{entries.length}]
             </span>
+            {hasMore && (
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={() => void fetchPage(entries.length, true)}
+                className="text-emerald-400 hover:text-emerald-300 disabled:opacity-50 transition"
+              >
+                {loadingMore ? "..." : "+more"}
+              </button>
+            )}
           </div>
 
           <Link
@@ -668,7 +701,7 @@ export function PhotoGrid({
             <span>ถ่ายรูป</span>
           </Link>
 
-          <div className="min-w-[68px] flex justify-end">
+          <div className="min-w-[76px] flex justify-end">
             <button
               type="button"
               onClick={() => setShowAllGrid(true)}
