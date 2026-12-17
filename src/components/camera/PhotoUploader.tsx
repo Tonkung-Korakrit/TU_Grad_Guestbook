@@ -15,6 +15,10 @@ import {
 } from "lucide-react";
 import { FullscreenImageModal } from "@/components/ui/ZoomableImageViewer";
 import {
+  LimitedInput,
+  LimitedTextarea,
+} from "@/components/ui/LimitedFields";
+import {
   DualProcessedImages,
   formatBytes,
   processDualImage,
@@ -237,7 +241,7 @@ export function PhotoUploader() {
   };
 
   return (
-    <div className="w-full max-w-md mx-auto flex-1 min-h-0 flex flex-col px-4 py-3">
+    <div className="w-full max-w-md mx-auto flex-1 min-h-0 flex flex-col px-4 py-3 overflow-x-hidden">
       <input
         ref={cameraInputRef}
         type="file"
@@ -256,12 +260,12 @@ export function PhotoUploader() {
 
       {!rawFile ? (
         /* Centered Inviting Capture Modal */
-        <div className="flex-1 flex items-center justify-center overflow-y-auto py-2">
-          <div className="relative w-full">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -inset-4 rounded-[36px] bg-emerald-500/10 blur-2xl"
-          />
+        <div className="flex-1 flex items-center justify-center overflow-y-auto overflow-x-hidden py-2">
+          <div className="relative w-full max-w-full">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 rounded-3xl bg-emerald-500/10 blur-xl"
+            />
 
           <div className="relative rounded-3xl border border-white/10 bg-[#0d131f]/95 backdrop-blur-md p-6 sm:p-8 text-center shadow-[0_24px_70px_rgba(0,0,0,0.9)] space-y-6">
             {/* Floating Borderless Camera Button */}
@@ -393,7 +397,7 @@ export function PhotoUploader() {
           </div>
 
           {/* Scrollable Form Details Box Only */}
-          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-4 rounded-3xl border border-white/10 bg-[#0d131f] p-4 sm:p-5 shadow-xl">
+          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain space-y-4 rounded-3xl border border-white/10 bg-[#0d131f] p-4 sm:p-5 shadow-xl">
             <div>
               <div className="flex items-center justify-between mb-1.5">
                 <label className="text-xs font-semibold text-slate-200">
@@ -409,12 +413,12 @@ export function PhotoUploader() {
                   {guestName.length}/{MAX_GUEST_NAME_LENGTH}
                 </span>
               </div>
-              <input
+              <LimitedInput
                 type="text"
                 required
                 maxLength={MAX_GUEST_NAME_LENGTH}
-                value={guestName}
-                onChange={(e) => setGuestName(e.target.value)}
+                defaultValue={guestName}
+                onValueChange={setGuestName}
                 placeholder="เช่น ต้นคุง CSTU ..."
                 className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition"
               />
@@ -444,11 +448,11 @@ export function PhotoUploader() {
                 })}
               </div>
               {relationTag === "Other" && (
-                <input
+                <LimitedInput
                   type="text"
                   maxLength={MAX_RELATION_TAG_LENGTH}
-                  value={customRelationTag}
-                  onChange={(e) => setCustomRelationTag(e.target.value)}
+                  defaultValue={customRelationTag}
+                  onValueChange={setCustomRelationTag}
                   placeholder="ระบุความสัมพันธ์เพิ่มเติม (ไม่บังคับ)"
                   className="mt-2.5 w-full rounded-xl border border-slate-800 bg-[#090d16] px-3.5 py-2 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 transition"
                 />
@@ -470,11 +474,11 @@ export function PhotoUploader() {
                   {message.length}/{MAX_MESSAGE_LENGTH}
                 </span>
               </div>
-              <textarea
+              <LimitedTextarea
                 rows={3}
                 maxLength={MAX_MESSAGE_LENGTH}
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
+                defaultValue={message}
+                onValueChange={setMessage}
                 placeholder="เขียนคำอวยพรสั้นๆ ให้บัณฑิต..."
                 className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition resize-none"
               />
@@ -548,7 +552,7 @@ export function PhotoUploader() {
               <span>รอ {cooldownSec} วินาที</span>
             ) : (
               <>
-                โพสต์คำอวยพร
+                ส่งคำอวยพร
               </>
             )}
           </button>

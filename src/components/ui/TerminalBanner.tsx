@@ -5,9 +5,9 @@ import Link from "next/link";
 import { Terminal, Shield } from "lucide-react";
 
 const PHRASES = [
-  'console.log("Thank You!")',
+  'console.log("Thank you all very much.!")',
   'git commit -m "Congrats!"',
-  'echo "Hello World, Class of 2026"',
+  'echo "Hello World, Digital Guestbook 2026"',
 ];
 
 export function TerminalBanner({ totalCount }: { totalCount?: number }) {

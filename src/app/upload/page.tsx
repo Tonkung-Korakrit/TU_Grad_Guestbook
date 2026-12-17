@@ -5,7 +5,7 @@ import { NetworkStatusBanner } from "@/components/ui/NetworkStatusBanner";
 
 export default function UploadPage() {
   return (
-    <div className="h-dvh flex flex-col overflow-hidden">
+    <div className="h-dvh w-full max-w-full flex flex-col overflow-hidden">
       <header className="shrink-0 z-30 border-b border-slate-800/80 bg-[#090d16]/90 backdrop-blur-md">
         <div className="max-w-lg mx-auto px-4 py-3 flex items-center justify-between">
           <Link
@@ -17,7 +17,7 @@ export default function UploadPage() {
           </Link>
           <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-400">
             <Terminal className="w-3.5 h-3.5" />
-            <span>ถ่ายรูปอวยพร</span>
+            <span>Taking a photo</span>
           </div>
         </div>
       </header>

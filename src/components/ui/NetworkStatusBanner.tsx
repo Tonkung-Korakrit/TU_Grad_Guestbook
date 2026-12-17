@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { WifiOff, RefreshCw, SignalLow, CheckCircle2 } from "lucide-react";
 import { getPendingUploads } from "@/lib/offlineQueue";
 import { flushOfflineQueue } from "@/lib/uploadPipeline";
@@ -21,17 +21,23 @@ export function NetworkStatusBanner({
   const [effectiveType, setEffectiveType] = useState<string | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
   const [syncing, setSyncing] = useState(false);
+  const syncingRef = useRef(false);
   const [justSyncedMsg, setJustSyncedMsg] = useState<string | null>(null);
 
   const refreshPending = useCallback(async () => {
     const items = await getPendingUploads();
     setPendingCount(items.length);
+    return items.length;
   }, []);
 
   const handleSync = useCallback(async () => {
-    if (syncing || (typeof navigator !== "undefined" && !navigator.onLine)) {
+    if (
+      syncingRef.current ||
+      (typeof navigator !== "undefined" && !navigator.onLine)
+    ) {
       return;
     }
+    syncingRef.current = true;
     setSyncing(true);
     try {
       const { synced, remaining } = await flushOfflineQueue();
@@ -42,9 +48,10 @@ export function NetworkStatusBanner({
         setTimeout(() => setJustSyncedMsg(null), 5000);
       }
     } finally {
+      syncingRef.current = false;
       setSyncing(false);
     }
-  }, [onSynced, syncing]);
+  }, [onSynced]);
 
   useEffect(() => {
     const conn = (navigator as unknown as { connection?: NetworkInfo })
@@ -53,10 +60,13 @@ export function NetworkStatusBanner({
       setEffectiveType(conn?.effectiveType || null);
     };
 
-    const initTimer = setTimeout(() => {
+    const initTimer = setTimeout(async () => {
       setIsOnline(navigator.onLine);
       updateConn();
-      void refreshPending();
+      const count = await refreshPending();
+      if (navigator.onLine && count > 0) {
+        void handleSync();
+      }
     }, 0);
 
     const onOnline = () => {

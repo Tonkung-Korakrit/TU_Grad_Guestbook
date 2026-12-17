@@ -17,6 +17,7 @@ import type { GuestbookEntry } from "@/types/database";
 import { shareGuestbookEntry } from "@/lib/shareHelper";
 import { triggerDownload } from "@/lib/imageProcessor";
 import { ZoomableImageViewport } from "@/components/ui/ZoomableImageViewer";
+import { formatSmartWrap } from "@/lib/smartWrap";
 
 interface PhotoModalProps {
   entry: GuestbookEntry;
@@ -93,15 +94,15 @@ export function PhotoModal({
         className="w-full max-w-lg max-h-[94dvh] rounded-3xl bg-[#0d131f] border border-white/10 shadow-[0_24px_70px_rgba(0,0,0,0.95)] overflow-hidden flex flex-col animate-slide-up"
       >
         {/* IG-style Post Header */}
-        <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-white/10 bg-[#090d16]">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-full bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-400 shrink-0">
+        <div className="flex items-start justify-between gap-2 px-4 py-3 border-b border-white/10 bg-[#090d16]">
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <div className="w-9 h-9 rounded-full bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-400 shrink-0 mt-0.5">
               <User className="w-4 h-4" />
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h2 className="font-bold text-sm sm:text-base text-white truncate">
-                  {entry.guest_name}
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center flex-wrap gap-x-2 gap-y-1">
+                <h2 className="font-bold text-sm sm:text-base text-white leading-snug break-words text-pretty">
+                  {formatSmartWrap(entry.guest_name)}
                 </h2>
                 {entry.relation_tag && (
                   <span className="shrink-0 font-mono text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-emerald-300">
@@ -167,9 +168,11 @@ export function PhotoModal({
         {/* IG-style Caption + Large Icon-Only Tinder-style Circular Buttons */}
         <div className="px-5 py-4 space-y-4 bg-[#0d131f] border-t border-white/10">
           {entry.message && (
-            <p className="text-sm text-slate-100 leading-relaxed text-center">
-              {entry.message}
-            </p>
+            <div className="max-h-[16dvh] overflow-y-auto px-1">
+              <p className="text-sm text-slate-100 leading-relaxed text-center whitespace-pre-wrap break-words text-pretty">
+                {formatSmartWrap(entry.message)}
+              </p>
+            </div>
           )}
 
           <div className="flex items-center justify-center gap-6 py-1">

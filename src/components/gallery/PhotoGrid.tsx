@@ -29,6 +29,7 @@ import type { GuestbookEntry } from "@/types/database";
 import { PhotoModal } from "./PhotoModal";
 import { LiveUploadToast } from "./LiveUploadToast";
 import { SafeImage } from "@/components/ui/SafeImage";
+import { formatSmartWrap } from "@/lib/smartWrap";
 
 const PAGE_SIZE = 12;
 const FEED_CACHE_KEY = "grad_guestbook_feed_cache_v1";
@@ -574,20 +575,20 @@ export function PhotoGrid({
         {/* Bottom Black Gradient Fade + Large Name + Tinder-style Circular Action Buttons */}
         <div className="absolute inset-x-0 bottom-0 pt-32 pb-9 px-5 bg-gradient-to-t from-black/95 via-black/75 to-transparent pointer-events-none">
           <div className="space-y-3 pointer-events-auto">
-            <div className="space-y-1.5 text-white">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <h2 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight leading-tight drop-shadow">
+            <div className="space-y-1.5 text-white min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <h2 className="min-w-0 truncate text-2xl sm:text-3xl font-extrabold text-white tracking-tight leading-tight drop-shadow">
                   {current.guest_name}
                 </h2>
                 {current.relation_tag && (
-                  <span className="font-mono text-xs px-2.5 py-0.5 rounded-full bg-white/15 backdrop-blur-sm text-emerald-300">
+                  <span className="shrink-0 font-mono text-xs px-2.5 py-0.5 rounded-full bg-white/15 backdrop-blur-sm text-emerald-300">
                     {current.relation_tag}
                   </span>
                 )}
               </div>
               {current.message && (
-                <p className="text-sm sm:text-base text-white/95 line-clamp-3 leading-relaxed drop-shadow">
-                  {current.message}
+                <p className="text-sm sm:text-base text-white/95 line-clamp-2 break-words text-pretty max-w-xl leading-relaxed drop-shadow">
+                  {formatSmartWrap(current.message)}
                 </p>
               )}
             </div>

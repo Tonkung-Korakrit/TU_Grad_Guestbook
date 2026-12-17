@@ -23,6 +23,10 @@ import {
   RELATION_TAGS,
 } from "@/types/database";
 import { SafeImage, FALLBACK_IMAGE_SRC } from "@/components/ui/SafeImage";
+import {
+  LimitedInput,
+  LimitedTextarea,
+} from "@/components/ui/LimitedFields";
 import { processDualImage } from "@/lib/imageProcessor";
 import { uploadWithProgress } from "@/lib/retryFetch";
 
@@ -484,6 +488,7 @@ export default function AdminPage() {
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm"
         >
           <form
+            key={editingEntry.id}
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleSaveEdit}
             className="w-full max-w-md rounded-xl border border-slate-800 bg-[#0d131f] p-5 space-y-4"
@@ -505,12 +510,12 @@ export default function AdminPage() {
               <label className="block text-xs font-medium text-slate-300 mb-1">
                 ชื่อผู้ส่ง
               </label>
-              <input
+              <LimitedInput
                 type="text"
                 required
                 maxLength={MAX_GUEST_NAME_LENGTH}
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
+                defaultValue={editName}
+                onValueChange={setEditName}
                 className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -519,11 +524,11 @@ export default function AdminPage() {
               <label className="block text-xs font-medium text-slate-300 mb-1">
                 ความสัมพันธ์
               </label>
-              <input
+              <LimitedInput
                 type="text"
                 maxLength={MAX_RELATION_TAG_LENGTH}
-                value={editTag}
-                onChange={(e) => setEditTag(e.target.value)}
+                defaultValue={editTag}
+                onValueChange={setEditTag}
                 className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -532,11 +537,11 @@ export default function AdminPage() {
               <label className="block text-xs font-medium text-slate-300 mb-1">
                 คำอวยพร ({editMessage.length}/{MAX_MESSAGE_LENGTH})
               </label>
-              <textarea
+              <LimitedTextarea
                 rows={3}
                 maxLength={MAX_MESSAGE_LENGTH}
-                value={editMessage}
-                onChange={(e) => setEditMessage(e.target.value)}
+                defaultValue={editMessage}
+                onValueChange={setEditMessage}
                 className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500 resize-none"
               />
             </div>
@@ -612,12 +617,12 @@ export default function AdminPage() {
               <label className="block text-xs font-medium text-slate-300 mb-1">
                 ชื่อผู้ส่ง *
               </label>
-              <input
+              <LimitedInput
                 type="text"
                 required
                 maxLength={MAX_GUEST_NAME_LENGTH}
-                value={createName}
-                onChange={(e) => setCreateName(e.target.value)}
+                defaultValue={createName}
+                onValueChange={setCreateName}
                 className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -643,11 +648,11 @@ export default function AdminPage() {
               <label className="block text-xs font-medium text-slate-300 mb-1">
                 คำอวยพร ({createMessage.length}/{MAX_MESSAGE_LENGTH})
               </label>
-              <textarea
+              <LimitedTextarea
                 rows={3}
                 maxLength={MAX_MESSAGE_LENGTH}
-                value={createMessage}
-                onChange={(e) => setCreateMessage(e.target.value)}
+                defaultValue={createMessage}
+                onValueChange={setCreateMessage}
                 className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500 resize-none"
               />
             </div>

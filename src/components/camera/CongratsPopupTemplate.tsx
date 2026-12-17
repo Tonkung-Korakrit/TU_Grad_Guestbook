@@ -14,6 +14,7 @@ import type { GuestbookEntry } from "@/types/database";
 import { triggerDownload } from "@/lib/imageProcessor";
 import { shareGuestbookEntry } from "@/lib/shareHelper";
 import { SafeImage } from "@/components/ui/SafeImage";
+import { formatSmartWrap } from "@/lib/smartWrap";
 
 interface CongratsPopupTemplateProps {
   entry: GuestbookEntry;
@@ -60,7 +61,7 @@ export function CongratsPopupTemplate({
         {/* Minimal CS Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800/80 bg-[#090d16]">
           <span className="text-xs font-semibold text-emerald-400">
-            โพสต์คำอวยพรสำเร็จ
+            ส่งคำอวยพรสำเร็จ
           </span>
           <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400">
             <Check className="w-3.5 h-3.5" />
@@ -93,8 +94,8 @@ export function CongratsPopupTemplate({
           </div>
 
           {entry.message && (
-            <p className="text-sm text-slate-200 leading-relaxed border-l-2 border-emerald-500/50 pl-3">
-              {entry.message}
+            <p className="text-sm text-slate-200 leading-relaxed border-l-2 border-emerald-500/50 pl-3 whitespace-pre-wrap break-words text-pretty">
+              {formatSmartWrap(entry.message)}
             </p>
           )}
 

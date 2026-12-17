@@ -8,7 +8,12 @@ import {
   PendingUploadRecord,
   removePendingUpload,
 } from "./offlineQueue";
-import type { GuestbookEntry } from "@/types/database";
+import {
+  GuestbookEntry,
+  MAX_GUEST_NAME_LENGTH,
+  MAX_MESSAGE_LENGTH,
+  MAX_RELATION_TAG_LENGTH,
+} from "@/types/database";
 
 export interface StageProgressCallbacks {
   onStage1Progress?: (pct: number) => void;
@@ -52,7 +57,8 @@ export async function runStage2OriginalUpload(
   callbacks?: Pick<
     StageProgressCallbacks,
     "onStage2Progress" | "onStage2Complete" | "onStatusText"
-  >
+  >,
+  skipQueueOnFail = false
 ): Promise<string | null> {
   try {
     callbacks?.onStatusText?.("กำลังสำรองไฟล์ความชัดสูง...");
@@ -90,18 +96,20 @@ export async function runStage2OriginalUpload(
     return originalImageUrl;
   } catch (err) {
     console.warn("[uploadPipeline] Stage 2 deferred to offline queue:", err);
-    await enqueuePendingUpload({
-      id: `orig-${entryId}`,
-      stage: "original_only",
-      entryId,
-      guestName: "",
-      relationTag: null,
-      message: null,
-      originalBlob,
-      originalType: originalType || "image/jpeg",
-      clientFingerprint: "",
-      createdAt: Date.now(),
-    });
+    if (!skipQueueOnFail) {
+      await enqueuePendingUpload({
+        id: `orig-${entryId}`,
+        stage: "original_only",
+        entryId,
+        guestName: "",
+        relationTag: null,
+        message: null,
+        originalBlob,
+        originalType: originalType || "image/jpeg",
+        clientFingerprint: "",
+        createdAt: Date.now(),
+      });
+    }
     return null;
   }
 }
@@ -117,12 +125,21 @@ export async function executeTwoStageUpload(
     originalType: string;
     clientFingerprint: string;
   },
-  callbacks?: StageProgressCallbacks
+  callbacks?: StageProgressCallbacks,
+  options?: { skipQueueOnFail?: boolean }
 ): Promise<{ entry: GuestbookEntry | null; queuedOffline: boolean }> {
+  const safeGuestName = input.guestName.trim().slice(0, MAX_GUEST_NAME_LENGTH);
+  const safeRelationTag = input.relationTag
+    ? input.relationTag.trim().slice(0, MAX_RELATION_TAG_LENGTH) || null
+    : null;
+  const safeMessage = input.message
+    ? input.message.trim().slice(0, MAX_MESSAGE_LENGTH) || null
+    : null;
+
   const profanityError = validateGuestbookContent({
-    guestName: input.guestName,
-    relationTag: input.relationTag,
-    message: input.message,
+    guestName: safeGuestName,
+    relationTag: safeRelationTag,
+    message: safeMessage,
   });
   if (profanityError) {
     throw new Error(profanityError);
@@ -137,12 +154,14 @@ export async function executeTwoStageUpload(
 
   // If browser reports offline, queue immediately without waiting for timeout
   if (typeof navigator !== "undefined" && !navigator.onLine) {
-    await enqueuePendingUpload({
-      id: `full-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      stage: "full",
-      ...input,
-      createdAt: Date.now(),
-    });
+    if (!options?.skipQueueOnFail) {
+      await enqueuePendingUpload({
+        id: `full-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        stage: "full",
+        ...input,
+        createdAt: Date.now(),
+      });
+    }
     return { entry: null, queuedOffline: true };
   }
 
@@ -153,9 +172,9 @@ export async function executeTwoStageUpload(
       stage: "thumb",
       contentType: input.thumbType || "image/webp",
       fileSize: input.thumbBlob.size,
-      guestName: input.guestName,
-      relationTag: input.relationTag,
-      message: input.message,
+      guestName: safeGuestName,
+      relationTag: safeRelationTag,
+      message: safeMessage,
     });
 
     callbacks?.onStatusText?.("กำลังอัปโหลดภาพ...");
@@ -177,9 +196,9 @@ export async function executeTwoStageUpload(
     const { data, error } = await supabase
       .from("guestbook_entries")
       .insert({
-        guest_name: input.guestName.trim(),
-        relation_tag: input.relationTag || null,
-        message: input.message?.trim() || null,
+        guest_name: safeGuestName,
+        relation_tag: safeRelationTag,
+        message: safeMessage,
         thumb_image_url: thumbPresign.publicUrl,
         thumb_storage_key: thumbPresign.storageKey,
         client_fingerprint: input.clientFingerprint,
@@ -207,12 +226,14 @@ export async function executeTwoStageUpload(
     return { entry, queuedOffline: false };
   } catch (err) {
     console.warn("[uploadPipeline] Stage 1 failed, queueing offline:", err);
-    await enqueuePendingUpload({
-      id: `full-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      stage: "full",
-      ...input,
-      createdAt: Date.now(),
-    });
+    if (!options?.skipQueueOnFail) {
+      await enqueuePendingUpload({
+        id: `full-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        stage: "full",
+        ...input,
+        createdAt: Date.now(),
+      });
+    }
     return { entry: null, queuedOffline: true };
   }
 }
@@ -247,22 +268,39 @@ async function processQueuedItem(item: PendingUploadRecord): Promise<boolean> {
       const url = await runStage2OriginalUpload(
         item.entryId,
         item.originalBlob,
-        item.originalType
+        item.originalType,
+        undefined,
+        true
       );
       return Boolean(url);
     }
 
     if (item.stage === "full" && item.thumbBlob) {
-      const res = await executeTwoStageUpload({
-        guestName: item.guestName,
-        relationTag: item.relationTag,
-        message: item.message,
-        thumbBlob: item.thumbBlob,
-        thumbType: item.thumbType || "image/webp",
-        originalBlob: item.originalBlob,
-        originalType: item.originalType || "image/jpeg",
-        clientFingerprint: item.clientFingerprint,
-      });
+      if (
+        validateGuestbookContent({
+          guestName: item.guestName,
+          relationTag: item.relationTag,
+          message: item.message,
+        })
+      ) {
+        // Drop invalid profanity-blocked queued items instead of retrying forever
+        return true;
+      }
+
+      const res = await executeTwoStageUpload(
+        {
+          guestName: item.guestName,
+          relationTag: item.relationTag,
+          message: item.message,
+          thumbBlob: item.thumbBlob,
+          thumbType: item.thumbType || "image/webp",
+          originalBlob: item.originalBlob,
+          originalType: item.originalType || "image/jpeg",
+          clientFingerprint: item.clientFingerprint,
+        },
+        undefined,
+        { skipQueueOnFail: true }
+      );
       return Boolean(res.entry);
     }
     return false;
