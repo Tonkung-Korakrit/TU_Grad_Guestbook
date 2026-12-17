@@ -26,11 +26,6 @@ export const metadata: Metadata = {
     statusBarStyle: "black-translucent",
     title: "GradBook",
   },
-  icons: {
-    icon: "/icons/logo-192.png",
-    shortcut: "/icons/logo-192.png",
-    apple: "/icons/logo-512.png",
-  },
 };
 
 export const viewport: Viewport = {

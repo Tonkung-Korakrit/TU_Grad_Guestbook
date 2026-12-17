@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Camera } from "lucide-react";
+import { Terminal, Shield } from "lucide-react";
 
 const PHRASES = [
   'console.log("Thank You!")',
@@ -44,41 +44,34 @@ export function TerminalBanner({ totalCount }: { totalCount?: number }) {
 
   return (
     <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#090d16]/90 backdrop-blur-md">
-      <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src="/icons/logo-192.png"
-            alt="Guestbook Logo"
-            className="w-10 h-10 rounded-lg object-cover border border-emerald-500/30 shrink-0"
-          />
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-emerald-400 font-mono text-[11px] sm:text-xs">
-              <span className="truncate">
-                &gt;_ {displayed}
-                <span className="inline-block w-1.5 h-3.5 ml-0.5 bg-emerald-400 align-middle animate-cursor" />
+      <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 text-emerald-400 font-mono text-[11px] sm:text-xs">
+            <Terminal className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">
+              &gt; {displayed}
+              <span className="inline-block w-1.5 h-3.5 ml-0.5 bg-emerald-400 align-middle animate-cursor" />
+            </span>
+          </div>
+          <div className="flex items-center gap-2 mt-0.5">
+            <h1 className="text-sm sm:text-base font-semibold text-slate-100 leading-snug">
+              {graduateName}&apos;s Guestbook
+            </h1>
+            {typeof totalCount === "number" && (
+              <span className="font-mono text-[11px] text-slate-400 shrink-0">
+                [{totalCount}]
               </span>
-            </div>
-            <div className="flex items-center gap-2 mt-0.5">
-              <h1 className="text-sm sm:text-base font-semibold text-slate-100 truncate">
-                {graduateName}&apos;s Guestbook
-              </h1>
-              {typeof totalCount === "number" && (
-                <span className="font-mono text-[11px] text-slate-400">
-                  [{totalCount}]
-                </span>
-              )}
-            </div>
+            )}
           </div>
         </div>
 
-        {/* Single primary camera CTA */}
         <Link
-          href="/upload"
-          className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-semibold text-xs sm:text-sm px-3.5 py-2 transition"
+          href="/admin"
+          title="Admin Console"
+          aria-label="Admin Console"
+          className="shrink-0 p-2 rounded-lg text-slate-500 hover:text-slate-200 hover:bg-slate-800/60 transition"
         >
-          <Camera className="w-4 h-4" />
-          <span>ถ่ายรูปอวยพร</span>
+          <Shield className="w-4 h-4" />
         </Link>
       </div>
     </header>

@@ -53,12 +53,6 @@ export function PhotoCard({
           decoding="async"
           className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
         />
-
-        {entry.original_image_url && (
-          <span className="absolute top-2 right-2 rounded bg-black/75 border border-slate-700 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-            HD
-          </span>
-        )}
       </div>
 
       <div className="p-3.5 flex-1 flex flex-col justify-between gap-2.5">
