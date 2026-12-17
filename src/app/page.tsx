@@ -10,12 +10,12 @@ export default function HomePage() {
   const [refreshKey, setRefreshKey] = useState(0);
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="min-h-dvh flex flex-col">
       <TerminalBanner totalCount={totalCount} />
 
       <NetworkStatusBanner onSynced={() => setRefreshKey((k) => k + 1)} />
 
-      <main className="flex-1">
+      <main className="flex-1 flex flex-col">
         <Suspense
           fallback={
             <div className="max-w-3xl mx-auto px-4 py-8 text-center font-mono text-xs text-slate-400">
