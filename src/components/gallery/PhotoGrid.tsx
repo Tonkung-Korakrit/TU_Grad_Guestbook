@@ -9,8 +9,6 @@ import {
   Share2,
   Download,
   Check,
-  ChevronLeft,
-  ChevronRight,
   Loader2,
   RefreshCw,
   AlertTriangle,
@@ -56,7 +54,6 @@ export function PhotoGrid({
 
   const [entries, setEntries] = useState<GuestbookEntry[]>([]);
   const [heroIndex, setHeroIndex] = useState(0);
-  const [dockIndex, setDockIndex] = useState(0);
   const [myLatestId, setMyLatestId] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
@@ -74,7 +71,8 @@ export function PhotoGrid({
     null
   );
 
-  const dockTouchStartX = useRef<number | null>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const configured = isSupabaseConfigured();
 
   useEffect(() => {
@@ -157,7 +155,6 @@ export function PhotoGrid({
 
         if (!append) {
           setHeroIndex(0);
-          setDockIndex(0);
         }
       } catch (err) {
         console.error("[PhotoGrid] fetch error:", err);
@@ -171,7 +168,6 @@ export function PhotoGrid({
                   prioritizeMyLatest(cachedRows, getMyLatestEntryId())
                 );
                 setHeroIndex(0);
-                setDockIndex(0);
                 setLoading(false);
                 return;
               }
@@ -203,7 +199,6 @@ export function PhotoGrid({
     if (idx !== -1) {
       const t = setTimeout(() => {
         setHeroIndex(idx);
-        setDockIndex(idx);
         setModalEntry(entries[idx]);
       }, 0);
       return () => clearTimeout(t);
@@ -219,7 +214,6 @@ export function PhotoGrid({
             return [item, ...prev];
           });
           setHeroIndex(0);
-          setDockIndex(0);
           setModalEntry(item);
         }
       })
@@ -255,7 +249,6 @@ export function PhotoGrid({
           if (latestMine === newEntry.id) {
             setMyLatestId(newEntry.id);
             setHeroIndex(0);
-            setDockIndex(0);
           } else {
             setLiveToastEntry(newEntry);
             setTimeout(() => {
@@ -348,36 +341,25 @@ export function PhotoGrid({
     }
   };
 
-  // Scroll only the bottom dock without changing the main Hero photo
-  const scrollDockPrev = () => {
-    if (entries.length <= 1) return;
-    setDockIndex((prev) => (prev - 1 + entries.length) % entries.length);
-  };
-
-  const scrollDockNext = () => {
-    if (entries.length <= 1) return;
-    setDockIndex((prev) => (prev + 1) % entries.length);
-  };
-
-  const handleDockTouchStart = (e: React.TouchEvent) => {
-    dockTouchStartX.current = e.touches[0]?.clientX ?? null;
-  };
-
-  const handleDockTouchEnd = (e: React.TouchEvent) => {
-    if (dockTouchStartX.current === null) return;
-    const endX = e.changedTouches[0]?.clientX ?? dockTouchStartX.current;
-    const diff = dockTouchStartX.current - endX;
-    dockTouchStartX.current = null;
-    if (Math.abs(diff) > 35) {
-      if (diff > 0) scrollDockNext();
-      else scrollDockPrev();
+  // Only update Hero photo when user explicitly clicks a thumbnail
+  const selectPhotoByIndex = (idx: number) => {
+    setHeroIndex(idx);
+    const el = itemRefs.current[idx];
+    if (el) {
+      el.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+        inline: "center",
+      });
     }
   };
 
-  // Only change the main Hero photo when user explicitly clicks a thumbnail
-  const selectPhotoByIndex = (idx: number) => {
-    setHeroIndex(idx);
-    setDockIndex(idx);
+  // Allow mouse wheel horizontal scrolling on desktop
+  const handleStripWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!stripRef.current) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      stripRef.current.scrollLeft += e.deltaY;
+    }
   };
 
   if (!configured) {
@@ -403,12 +385,15 @@ export function PhotoGrid({
 
   if (loading) {
     return (
-      <div className="w-full max-w-4xl mx-auto">
-        <div className="h-[62dvh] min-h-[360px] bg-slate-900/70 animate-pulse" />
-        <div className="flex items-end justify-center gap-3 -mt-10 pb-6">
-          <div className="w-12 h-14 rounded-t-full bg-slate-800/80 translate-y-3 animate-pulse" />
-          <div className="w-20 h-24 rounded-t-full bg-slate-800 animate-pulse" />
-          <div className="w-12 h-14 rounded-t-full bg-slate-800/80 translate-y-3 animate-pulse" />
+      <div className="w-full max-w-xl mx-auto px-4 pt-4 space-y-5">
+        <div className="h-[52dvh] min-h-[340px] rounded-3xl bg-slate-900/70 animate-pulse" />
+        <div className="flex justify-center gap-3">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div
+              key={i}
+              className="w-16 h-16 rounded-2xl bg-slate-800/80 animate-pulse"
+            />
+          ))}
         </div>
       </div>
     );
@@ -455,24 +440,14 @@ export function PhotoGrid({
   }
 
   const safeHeroIndex = Math.min(heroIndex, entries.length - 1);
-  const safeDockIndex = Math.min(dockIndex, entries.length - 1);
   const current = entries[safeHeroIndex];
   const isCurrentLiked = likedIds.has(current.id);
   const isCurrentMine = current.id === myLatestId;
 
-  const arcOffsets: number[] =
-    entries.length >= 5
-      ? [-2, -1, 0, 1, 2]
-      : entries.length >= 3
-      ? [-1, 0, 1]
-      : entries.length === 2
-      ? [0, 1]
-      : [0];
-
   return (
-    <div className="w-full max-w-4xl mx-auto pb-8">
-      {/* Frameless Edge-to-Edge Hero Photo (changes ONLY when user clicks a thumbnail) */}
-      <section className="relative w-full h-[64dvh] min-h-[380px] max-h-[660px] bg-black overflow-hidden select-none">
+    <div className="w-full max-w-xl mx-auto px-4 pt-3 pb-6 flex flex-col gap-4">
+      {/* Floating Borderless Rounded Hero Card */}
+      <section className="relative w-full h-[52dvh] min-h-[330px] max-h-[540px] rounded-3xl overflow-hidden bg-[#060910] shadow-[0_24px_60px_-15px_rgba(0,0,0,0.95)] ring-1 ring-white/[0.04] select-none">
         <SafeImage
           key={current.id}
           src={current.thumb_image_url}
@@ -481,10 +456,9 @@ export function PhotoGrid({
           className="w-full h-full object-cover cursor-pointer transition-opacity duration-300"
         />
 
-        {/* Top subtle badge */}
         {isCurrentMine && (
-          <div className="absolute top-3 left-3 z-10">
-            <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-emerald-500 text-slate-950 font-semibold shadow">
+          <div className="absolute top-3.5 left-3.5 z-10">
+            <span className="font-mono text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-500 text-slate-950 font-semibold shadow">
               YOUR PHOTO
             </span>
           </div>
@@ -494,27 +468,27 @@ export function PhotoGrid({
           type="button"
           onClick={() => setModalEntry(current)}
           aria-label="Expand full photo"
-          className="absolute top-3 right-3 z-10 p-2 rounded-full bg-black/50 hover:bg-black/80 backdrop-blur-sm text-white/90 transition"
+          className="absolute top-3.5 right-3.5 z-10 p-2 rounded-full bg-black/45 hover:bg-black/75 backdrop-blur-sm text-white/90 transition"
         >
           <Maximize2 className="w-3.5 h-3.5" />
         </button>
 
         {/* Bottom Black Gradient Fade + Crisp White Text & Minimal Actions */}
-        <div className="absolute inset-x-0 bottom-0 pt-24 pb-12 px-4 sm:px-6 bg-gradient-to-t from-[#090d16] via-black/75 to-transparent pointer-events-none">
+        <div className="absolute inset-x-0 bottom-0 pt-24 pb-4 px-4 sm:px-5 bg-gradient-to-t from-black/95 via-black/60 to-transparent pointer-events-none">
           <div className="flex items-end justify-between gap-3 pointer-events-auto">
             <div className="min-w-0 space-y-1 text-white">
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-base sm:text-xl font-bold text-white tracking-tight drop-shadow">
+                <h2 className="text-base sm:text-lg font-bold text-white tracking-tight drop-shadow">
                   {current.guest_name}
                 </h2>
                 {current.relation_tag && (
-                  <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-white/15 backdrop-blur-sm text-emerald-300">
+                  <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-white/15 backdrop-blur-sm text-emerald-300">
                     {current.relation_tag}
                   </span>
                 )}
               </div>
               {current.message && (
-                <p className="text-xs sm:text-sm text-white/90 line-clamp-2 max-w-xl leading-relaxed drop-shadow">
+                <p className="text-xs sm:text-sm text-white/90 line-clamp-2 leading-relaxed drop-shadow">
                   {current.message}
                 </p>
               )}
@@ -528,7 +502,7 @@ export function PhotoGrid({
                 className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-mono backdrop-blur-sm transition ${
                   isCurrentLiked
                     ? "bg-rose-500/85 text-white"
-                    : "bg-black/50 hover:bg-black/75 text-white"
+                    : "bg-black/45 hover:bg-black/75 text-white"
                 }`}
               >
                 <Heart
@@ -543,7 +517,7 @@ export function PhotoGrid({
                 type="button"
                 onClick={() => void handleShare(current)}
                 aria-label="Share photo"
-                className="p-2 rounded-full bg-black/50 hover:bg-black/75 backdrop-blur-sm text-white transition"
+                className="p-2 rounded-full bg-black/45 hover:bg-black/75 backdrop-blur-sm text-white transition"
               >
                 {copiedId === current.id ? (
                   <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -557,7 +531,7 @@ export function PhotoGrid({
                 onClick={() => void handleDownload(current)}
                 disabled={downloadingId === current.id}
                 aria-label="Download photo"
-                className="p-2 rounded-full bg-black/50 hover:bg-black/75 backdrop-blur-sm text-emerald-400 disabled:opacity-50 transition"
+                className="p-2 rounded-full bg-black/45 hover:bg-black/75 backdrop-blur-sm text-emerald-400 disabled:opacity-50 transition"
               >
                 {downloadingId === current.id ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -570,120 +544,99 @@ export function PhotoGrid({
         </div>
       </section>
 
-      {/* Bottom Semicircle n-Arch Dock (Swipe/Scroll independently; Click to update Hero) */}
-      <section
-        onTouchStart={handleDockTouchStart}
-        onTouchEnd={handleDockTouchEnd}
-        className="relative -mt-8 z-20 px-4"
-      >
-        <div className="relative mx-auto max-w-lg rounded-t-[140px] bg-gradient-to-b from-[#0f1624]/95 via-[#090d16]/95 to-[#090d16] border-t border-emerald-500/25 pt-4 pb-3 px-4 shadow-[0_-12px_40px_rgba(0,0,0,0.85)]">
-          <div className="relative flex items-end justify-center gap-2.5 sm:gap-4 min-h-[112px] sm:min-h-[128px]">
-            {entries.length > 1 && (
+      {/* True Geometric Semicircle Stage + Smooth Scrollable Rounded-Square Cards */}
+      <section className="relative flex flex-col items-center">
+        {/* True 2:1 Semicircle Backdrop (width = 2 * height, rounded-t-full) */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 w-[320px] sm:w-[400px] aspect-[2/1] rounded-t-full bg-gradient-to-b from-emerald-500/[0.10] via-[#0f1624]/80 to-transparent border-t border-emerald-500/25"
+        />
+
+        {/* Real Horizontal Scrollable Strip of Rounded-Square Cards */}
+        <div
+          ref={stripRef}
+          onWheel={handleStripWheel}
+          className="relative z-10 w-full flex items-center gap-2.5 overflow-x-auto no-scrollbar px-6 pt-5 pb-2 snap-x snap-mandatory scroll-smooth"
+          style={{
+            WebkitMaskImage:
+              "linear-gradient(to right, transparent 0%, black 8%, black 92%, transparent 100%)",
+            maskImage:
+              "linear-gradient(to right, transparent 0%, black 8%, black 92%, transparent 100%)",
+          }}
+        >
+          {entries.map((entry, idx) => {
+            const isHero = idx === safeHeroIndex;
+            const isMine = entry.id === myLatestId;
+            return (
               <button
+                key={entry.id}
+                ref={(el) => {
+                  itemRefs.current[idx] = el;
+                }}
                 type="button"
-                onClick={scrollDockPrev}
-                aria-label="Scroll thumbnails left"
-                className="absolute left-0 top-1/2 -translate-y-1/2 z-30 p-1.5 rounded-full bg-black/60 hover:bg-black border border-slate-800 text-slate-300 transition"
+                onClick={() => selectPhotoByIndex(idx)}
+                aria-label={`View photo by ${entry.guest_name}`}
+                className={`relative w-16 h-16 sm:w-[74px] sm:h-[74px] shrink-0 rounded-2xl overflow-hidden bg-slate-900 snap-center transition-all duration-200 ${
+                  isHero
+                    ? "ring-2 ring-emerald-400 scale-105 opacity-100 shadow-lg shadow-emerald-500/20"
+                    : "opacity-65 hover:opacity-100"
+                }`}
               >
-                <ChevronLeft className="w-3.5 h-3.5" />
+                <SafeImage
+                  src={entry.thumb_image_url}
+                  alt={entry.guest_name}
+                  loading="lazy"
+                  decoding="async"
+                  className="w-full h-full object-cover"
+                />
+                <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent px-1 py-0.5 text-[9px] font-medium text-white truncate text-center">
+                  {isMine ? "YOU" : entry.guest_name}
+                </span>
               </button>
-            )}
+            );
+          })}
 
-            {arcOffsets.map((offset) => {
-              const targetIdx =
-                (safeDockIndex + offset + entries.length) % entries.length;
-              const entry = entries[targetIdx];
-              const absOffset = Math.abs(offset);
-              const isCenter = offset === 0;
-              const isHero = targetIdx === safeHeroIndex;
-              const isMine = entry.id === myLatestId;
+          {hasMore && (
+            <button
+              type="button"
+              disabled={loadingMore}
+              onClick={() => void fetchPage(entries.length, true)}
+              className="w-16 h-16 sm:w-[74px] sm:h-[74px] shrink-0 rounded-2xl bg-[#0d131f] hover:bg-slate-800/80 flex items-center justify-center font-mono text-[11px] text-emerald-400 transition snap-center"
+            >
+              {loadingMore ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <span>+more</span>
+              )}
+            </button>
+          )}
+        </div>
 
-              const sizeAndCurve = isCenter
-                ? "w-20 h-24 sm:w-24 sm:h-28 -translate-y-2 z-20 shadow-lg opacity-100"
-                : absOffset === 1
-                ? "w-14 h-16 sm:w-16 sm:h-20 translate-y-1 z-10 opacity-80 hover:opacity-100"
-                : "w-11 h-14 sm:w-12 sm:h-16 translate-y-4 z-0 opacity-45 hover:opacity-85";
-
-              const borderStyle = isHero
-                ? "ring-2 ring-emerald-400 shadow-emerald-500/25"
-                : "border border-slate-700/80";
-
-              return (
-                <button
-                  key={`${entry.id}-${offset}`}
-                  type="button"
-                  onClick={() => selectPhotoByIndex(targetIdx)}
-                  aria-label={`View photo by ${entry.guest_name}`}
-                  className={`relative shrink-0 rounded-t-full rounded-b-xl overflow-hidden bg-slate-900 transition-all duration-300 ease-out ${sizeAndCurve} ${borderStyle}`}
-                >
-                  <SafeImage
-                    src={entry.thumb_image_url}
-                    alt={entry.guest_name}
-                    loading="lazy"
-                    decoding="async"
-                    className="w-full h-full object-cover"
-                  />
-                  {isCenter && (
-                    <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent px-1 py-1 text-[10px] font-medium text-white truncate text-center">
-                      {isMine ? "YOU" : entry.guest_name}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-
-            {entries.length > 1 && (
-              <button
-                type="button"
-                onClick={scrollDockNext}
-                aria-label="Scroll thumbnails right"
-                className="absolute right-0 top-1/2 -translate-y-1/2 z-30 p-1.5 rounded-full bg-black/60 hover:bg-black border border-slate-800 text-slate-300 transition"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            )}
+        {/* Balanced Bottom Action Bar */}
+        <div className="relative z-10 w-full mt-2 flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400 px-1">
+          <div className="min-w-[68px]">
+            <span>
+              [{safeHeroIndex + 1}/{entries.length}]
+            </span>
           </div>
 
-          {/* Queue Bar: Counter + Center Camera Button + Right All Grid Button */}
-          <div className="mt-4 flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400 px-1">
-            <div className="flex items-center gap-2.5 min-w-[76px]">
-              <span>
-                [{safeHeroIndex + 1}/{entries.length}]
-              </span>
-              {hasMore && (
-                <button
-                  type="button"
-                  disabled={loadingMore}
-                  onClick={() => void fetchPage(entries.length, true)}
-                  className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 disabled:opacity-50 transition"
-                >
-                  {loadingMore ? (
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <span>+more</span>
-                  )}
-                </button>
-              )}
-            </div>
+          <Link
+            href="/upload"
+            className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500 hover:bg-emerald-400 active:scale-[0.97] text-slate-950 font-sans font-semibold text-xs px-5 py-2 shadow-lg shadow-emerald-500/20 transition"
+          >
+            <Camera className="w-3.5 h-3.5" />
+            <span>ถ่ายรูป</span>
+          </Link>
 
-            <Link
-              href="/upload"
-              className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500 hover:bg-emerald-400 active:scale-[0.97] text-slate-950 font-sans font-semibold text-xs px-4 py-1.5 shadow-lg shadow-emerald-500/20 transition"
+          <div className="min-w-[68px] flex justify-end">
+            <button
+              type="button"
+              onClick={() => setShowAllGrid(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#0f1624] hover:bg-slate-800 px-3 py-1.5 text-[11px] text-slate-300 hover:text-emerald-300 transition"
             >
-              <Camera className="w-3.5 h-3.5" />
-              <span>ถ่ายรูป</span>
-            </Link>
-
-            <div className="min-w-[76px] flex justify-end">
-              <button
-                type="button"
-                onClick={() => setShowAllGrid(true)}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-800 hover:border-emerald-500/40 bg-[#0d131f] px-2.5 py-1 text-[11px] text-slate-300 hover:text-emerald-300 transition"
-              >
-                <LayoutGrid className="w-3 h-3" />
-                <span>grid</span>
-              </button>
-            </div>
+              <LayoutGrid className="w-3 h-3" />
+              <span>grid</span>
+            </button>
           </div>
         </div>
       </section>
@@ -725,7 +678,7 @@ export function PhotoGrid({
                         selectPhotoByIndex(idx);
                         setShowAllGrid(false);
                       }}
-                      className={`group relative aspect-[4/3] rounded-xl overflow-hidden bg-slate-900 text-left transition ${
+                      className={`group relative aspect-[4/3] rounded-2xl overflow-hidden bg-slate-900 text-left transition ${
                         isActiveHero
                           ? "ring-2 ring-emerald-400"
                           : "hover:ring-1 hover:ring-slate-600"
@@ -739,7 +692,7 @@ export function PhotoGrid({
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
                       {isMine && (
-                        <span className="absolute top-2 left-2 rounded bg-emerald-500 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-950">
+                        <span className="absolute top-2 left-2 rounded-full bg-emerald-500 px-2 py-0.5 font-mono text-[9px] font-bold text-slate-950">
                           YOU
                         </span>
                       )}
@@ -763,7 +716,7 @@ export function PhotoGrid({
                     type="button"
                     disabled={loadingMore}
                     onClick={() => void fetchPage(entries.length, true)}
-                    className="inline-flex items-center gap-2 rounded-lg border border-slate-700 hover:border-emerald-500/50 bg-[#0d131f] px-4 py-2 text-xs font-mono text-slate-200 transition"
+                    className="inline-flex items-center gap-2 rounded-full bg-[#0d131f] hover:bg-slate-800 px-4 py-2 text-xs font-mono text-slate-200 transition"
                   >
                     {loadingMore ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
