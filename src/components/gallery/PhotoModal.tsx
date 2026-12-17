@@ -99,13 +99,13 @@ export function PhotoModal({
             <div className="w-9 h-9 rounded-full bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-400 shrink-0 mt-0.5">
               <User className="w-4 h-4" />
             </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center flex-wrap gap-x-2 gap-y-1">
-                <h2 className="font-bold text-sm sm:text-base text-white leading-snug break-words text-pretty">
+            <div className="min-w-0 flex-1 overflow-hidden">
+              <div className="flex items-center flex-wrap gap-x-2 gap-y-1 min-w-0 max-w-full">
+                <h2 className="min-w-0 max-w-full font-bold text-sm sm:text-base text-white leading-snug [overflow-wrap:anywhere] text-pretty">
                   {formatSmartWrap(entry.guest_name)}
                 </h2>
                 {entry.relation_tag && (
-                  <span className="shrink-0 font-mono text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-emerald-300">
+                  <span className="shrink-0 max-w-full truncate font-mono text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-emerald-300">
                     {entry.relation_tag}
                   </span>
                 )}
@@ -169,7 +169,7 @@ export function PhotoModal({
         <div className="px-5 py-4 space-y-4 bg-[#0d131f] border-t border-white/10">
           {entry.message && (
             <div className="max-h-[16dvh] overflow-y-auto px-1">
-              <p className="text-sm text-slate-100 leading-relaxed text-center whitespace-pre-wrap break-words text-pretty">
+              <p className="text-sm text-slate-100 leading-relaxed text-center whitespace-pre-wrap [overflow-wrap:anywhere] text-pretty">
                 {formatSmartWrap(entry.message)}
               </p>
             </div>

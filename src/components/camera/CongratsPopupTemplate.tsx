@@ -94,7 +94,7 @@ export function CongratsPopupTemplate({
           </div>
 
           {entry.message && (
-            <p className="text-sm text-slate-200 leading-relaxed border-l-2 border-emerald-500/50 pl-3 whitespace-pre-wrap break-words text-pretty">
+            <p className="text-sm text-slate-200 leading-relaxed border-l-2 border-emerald-500/50 pl-3 whitespace-pre-wrap [overflow-wrap:anywhere] text-pretty">
               {formatSmartWrap(entry.message)}
             </p>
           )}

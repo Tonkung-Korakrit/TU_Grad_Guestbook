@@ -587,7 +587,7 @@ export function PhotoGrid({
                 )}
               </div>
               {current.message && (
-                <p className="text-sm sm:text-base text-white/95 line-clamp-2 break-words text-pretty max-w-xl leading-relaxed drop-shadow">
+                <p className="text-sm sm:text-base text-white/95 line-clamp-2 [overflow-wrap:anywhere] text-pretty max-w-xl leading-relaxed drop-shadow">
                   {formatSmartWrap(current.message)}
                 </p>
               )}

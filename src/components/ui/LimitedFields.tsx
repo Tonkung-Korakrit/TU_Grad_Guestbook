@@ -22,23 +22,100 @@ interface LimitedTextareaProps
   onValueChange: (val: string) => void;
 }
 
-function syncClamp(
-  el: HTMLInputElement | HTMLTextAreaElement,
+function isAndroidDevice(): boolean {
+  return (
+    typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent)
+  );
+}
+
+function useLimitedFieldHandlers(
   maxLength: number,
+  defaultValue: string,
   onValueChange: (val: string) => void
 ) {
-  if (el.value.length > maxLength) {
-    const pos = el.selectionStart ?? maxLength;
-    el.value = el.value.slice(0, maxLength);
-    const nextPos = Math.min(pos, maxLength);
-    el.setSelectionRange(nextPos, nextPos);
-  }
-  onValueChange(el.value);
+  const [initialValue] = useState(() => defaultValue.slice(0, maxLength));
+  const isComposing = useRef(false);
+  const isClamping = useRef(false);
+
+  const clampElement = (el: HTMLInputElement | HTMLTextAreaElement) => {
+    if (isClamping.current) return;
+    if (el.value.length <= maxLength) {
+      onValueChange(el.value);
+      return;
+    }
+
+    isClamping.current = true;
+    try {
+      const prevCursor = el.selectionStart ?? maxLength;
+      const clamped = el.value.slice(0, maxLength);
+
+      // On Android IME (Gboard/Samsung), mutating value while composition is open
+      // can wipe the entire composed Thai buffer. Blurring first commits cleanly.
+      if (isComposing.current && isAndroidDevice()) {
+        isComposing.current = false;
+        el.blur();
+        el.value = clamped;
+        el.focus();
+      } else {
+        el.value = clamped;
+      }
+
+      const nextCursor = Math.min(prevCursor, clamped.length);
+      try {
+        el.setSelectionRange(nextCursor, nextCursor);
+      } catch {
+        // ignore if element cannot set selection range
+      }
+      onValueChange(clamped);
+    } finally {
+      isClamping.current = false;
+    }
+  };
+
+  return {
+    initialValue,
+    onCompositionStart: () => {
+      if (isClamping.current) return;
+      isComposing.current = true;
+    },
+    onCompositionEnd: (
+      e: React.CompositionEvent<HTMLInputElement | HTMLTextAreaElement>
+    ) => {
+      isComposing.current = false;
+      clampElement(e.currentTarget);
+    },
+    onBeforeInput: (
+      e: React.FormEvent<HTMLInputElement | HTMLTextAreaElement>
+    ) => {
+      const el = e.currentTarget;
+      const inputType = (e.nativeEvent as InputEvent).inputType || "";
+      const selectedLen = (el.selectionEnd ?? 0) - (el.selectionStart ?? 0);
+      if (
+        !isComposing.current &&
+        inputType.startsWith("insert") &&
+        el.value.length - selectedLen >= maxLength
+      ) {
+        e.preventDefault();
+      }
+    },
+    onInput: (e: React.FormEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      const el = e.currentTarget;
+      if (el.value.length > maxLength) {
+        clampElement(el);
+        return;
+      }
+      onValueChange(el.value);
+    },
+    onBlur: (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      isComposing.current = false;
+      clampElement(e.currentTarget);
+    },
+  };
 }
 
 /**
- * Uncontrolled IME-safe character-limited <input>.
- * Prevents typing beyond maxLength without resetting Thai/mobile IME composition.
+ * IME-safe character-limited <input> that strictly enforces maxLength for both
+ * Thai and English without wiping existing text during mobile IME composition.
  */
 export function LimitedInput({
   maxLength,
@@ -46,52 +123,25 @@ export function LimitedInput({
   onValueChange,
   ...rest
 }: LimitedInputProps) {
-  const [initialValue] = useState(() => defaultValue.slice(0, maxLength));
-  const isComposing = useRef(false);
+  const { initialValue, ...handlers } = useLimitedFieldHandlers(
+    maxLength,
+    defaultValue,
+    onValueChange
+  );
 
   return (
     <input
       {...rest}
+      {...handlers}
       maxLength={maxLength}
       defaultValue={initialValue}
-      onCompositionStart={() => {
-        isComposing.current = true;
-      }}
-      onCompositionEnd={(e) => {
-        isComposing.current = false;
-        syncClamp(e.currentTarget, maxLength, onValueChange);
-      }}
-      onBeforeInput={(e) => {
-        const el = e.currentTarget;
-        const inputType = (e.nativeEvent as InputEvent).inputType || "";
-        const selectedLen = (el.selectionEnd ?? 0) - (el.selectionStart ?? 0);
-        if (
-          !isComposing.current &&
-          inputType.startsWith("insert") &&
-          el.value.length - selectedLen >= maxLength
-        ) {
-          e.preventDefault();
-        }
-      }}
-      onInput={(e) => {
-        const el = e.currentTarget;
-        if (isComposing.current) {
-          onValueChange(el.value.slice(0, maxLength));
-          return;
-        }
-        syncClamp(el, maxLength, onValueChange);
-      }}
-      onBlur={(e) => {
-        isComposing.current = false;
-        syncClamp(e.currentTarget, maxLength, onValueChange);
-      }}
     />
   );
 }
 
 /**
- * Uncontrolled IME-safe character-limited <textarea>.
- * Prevents typing beyond maxLength without resetting Thai/mobile IME composition.
+ * IME-safe character-limited <textarea> that strictly enforces maxLength for both
+ * Thai and English without wiping existing text during mobile IME composition.
  */
 export function LimitedTextarea({
   maxLength,
@@ -99,45 +149,18 @@ export function LimitedTextarea({
   onValueChange,
   ...rest
 }: LimitedTextareaProps) {
-  const [initialValue] = useState(() => defaultValue.slice(0, maxLength));
-  const isComposing = useRef(false);
+  const { initialValue, ...handlers } = useLimitedFieldHandlers(
+    maxLength,
+    defaultValue,
+    onValueChange
+  );
 
   return (
     <textarea
       {...rest}
+      {...handlers}
       maxLength={maxLength}
       defaultValue={initialValue}
-      onCompositionStart={() => {
-        isComposing.current = true;
-      }}
-      onCompositionEnd={(e) => {
-        isComposing.current = false;
-        syncClamp(e.currentTarget, maxLength, onValueChange);
-      }}
-      onBeforeInput={(e) => {
-        const el = e.currentTarget;
-        const inputType = (e.nativeEvent as InputEvent).inputType || "";
-        const selectedLen = (el.selectionEnd ?? 0) - (el.selectionStart ?? 0);
-        if (
-          !isComposing.current &&
-          inputType.startsWith("insert") &&
-          el.value.length - selectedLen >= maxLength
-        ) {
-          e.preventDefault();
-        }
-      }}
-      onInput={(e) => {
-        const el = e.currentTarget;
-        if (isComposing.current) {
-          onValueChange(el.value.slice(0, maxLength));
-          return;
-        }
-        syncClamp(el, maxLength, onValueChange);
-      }}
-      onBlur={(e) => {
-        isComposing.current = false;
-        syncClamp(e.currentTarget, maxLength, onValueChange);
-      }}
     />
   );
 }
