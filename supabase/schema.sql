@@ -22,12 +22,21 @@ CREATE INDEX IF NOT EXISTS idx_guestbook_visible_created
 ON guestbook_entries (created_at DESC)
 WHERE is_visible = TRUE;
 
--- RPC Function for safe anonymous liking
+-- RPC Functions for safe anonymous like / unlike
 CREATE OR REPLACE FUNCTION increment_like(entry_id UUID)
 RETURNS VOID AS $$
 BEGIN
     UPDATE guestbook_entries
     SET likes_count = likes_count + 1
+    WHERE id = entry_id AND is_visible = TRUE;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+CREATE OR REPLACE FUNCTION decrement_like(entry_id UUID)
+RETURNS VOID AS $$
+BEGIN
+    UPDATE guestbook_entries
+    SET likes_count = GREATEST(likes_count - 1, 0)
     WHERE id = entry_id AND is_visible = TRUE;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;

@@ -8,7 +8,7 @@ import {
   Download,
   Send,
   Loader2,
-  CheckCircle2,
+  Check,
   AlertCircle,
   WifiOff,
   RotateCcw,
@@ -22,6 +22,7 @@ import {
   getClientFingerprint,
   getRemainingCooldownSeconds,
   recordUploadTimestamp,
+  setMyLatestEntryId,
 } from "@/lib/clientFingerprint";
 import { executeTwoStageUpload } from "@/lib/uploadPipeline";
 import { GuestbookEntry, RELATION_TAGS } from "@/types/database";
@@ -153,7 +154,7 @@ export function PhotoUploader() {
     setStage1Progress(5);
     setStage2Progress(0);
     setStage2Done(false);
-    setStatusText("กำลังเตรียมอัปโหลด...");
+    setStatusText("Preparing upload...");
 
     try {
       const result = await executeTwoStageUpload(
@@ -171,6 +172,7 @@ export function PhotoUploader() {
           onStage1Progress: (pct) => setStage1Progress(pct),
           onStage1Complete: (entry) => {
             recordUploadTimestamp();
+            setMyLatestEntryId(entry.id);
             setCooldownSec(30);
             setPublishedEntry(entry);
           },
@@ -202,8 +204,7 @@ export function PhotoUploader() {
   };
 
   return (
-    <div className="max-w-lg mx-auto px-4 py-6 space-y-5">
-      {/* Hidden native inputs */}
+    <div className="max-w-lg mx-auto px-4 py-6 space-y-4">
       <input
         ref={cameraInputRef}
         type="file"
@@ -221,29 +222,24 @@ export function PhotoUploader() {
       />
 
       {!rawFile ? (
-        <div className="rounded-2xl border border-dashed border-emerald-500/40 bg-[#0f1624] p-6 text-center space-y-5">
-          <div className="w-16 h-16 mx-auto rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-            <Camera className="w-8 h-8" />
-          </div>
-
+        <div className="rounded-xl border border-slate-800 bg-[#0d131f] p-6 text-center space-y-5">
           <div className="space-y-1.5">
             <p className="font-mono text-xs text-emerald-400">
-              &gt; camera.capture(full_sensor_res)
+              &gt;_ capture.init()
             </p>
-            <h2 className="text-lg font-bold text-slate-100">
+            <h2 className="text-base font-semibold text-slate-100">
               ถ่ายรูปหรือเลือกรูปมาร่วมยินดี
             </h2>
             <p className="text-xs text-slate-400">
-              ระบบจะย่อไฟล์อัตโนมัติให้ส่งไวแม้เน็ตช้า และตามอัปโหลดไฟล์ HD
-              ให้ภายหลัง
+              ย่อไฟล์อัตโนมัติให้ส่งไวแม้เน็ตช้า พร้อมสำรองไฟล์ HD ขึ้น Cloud
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button
               type="button"
               onClick={() => cameraInputRef.current?.click()}
-              className="flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-semibold py-3.5 px-4 text-sm transition shadow-lg shadow-emerald-500/20"
+              className="flex items-center justify-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-semibold py-3 px-4 text-sm transition"
             >
               <Camera className="w-4 h-4" />
               เปิดกล้องถ่ายรูป
@@ -252,9 +248,9 @@ export function PhotoUploader() {
             <button
               type="button"
               onClick={() => galleryInputRef.current?.click()}
-              className="flex items-center justify-center gap-2 rounded-xl border border-slate-700 hover:border-slate-500 bg-slate-900 text-slate-100 font-medium py-3.5 px-4 text-sm transition"
+              className="flex items-center justify-center gap-2 rounded-lg border border-slate-700 hover:border-slate-500 bg-[#090d16] text-slate-200 font-medium py-3 px-4 text-sm transition"
             >
-              <ImagePlus className="w-4 h-4 text-cyan-400" />
+              <ImagePlus className="w-4 h-4 text-slate-300" />
               เลือกจากอัลบั้ม
             </button>
           </div>
@@ -262,7 +258,7 @@ export function PhotoUploader() {
       ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* Preview Card */}
-          <div className="rounded-2xl border border-slate-800 bg-[#0f1624] overflow-hidden">
+          <div className="rounded-xl border border-slate-800 bg-[#0d131f] overflow-hidden">
             <div className="relative bg-black aspect-[4/3]">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
@@ -274,47 +270,46 @@ export function PhotoUploader() {
                 type="button"
                 onClick={resetForm}
                 disabled={uploading}
-                className="absolute top-3 right-3 flex items-center gap-1 rounded-lg bg-black/75 hover:bg-black text-slate-200 text-xs px-2.5 py-1.5 border border-slate-700 backdrop-blur-sm transition"
+                className="absolute top-3 right-3 flex items-center gap-1 rounded-lg bg-black/80 hover:bg-black text-slate-200 text-xs px-2.5 py-1.5 border border-slate-700 transition"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 เปลี่ยนรูป
               </button>
             </div>
 
-            {/* Instant Local Backup + Compression Info */}
-            <div className="p-3.5 space-y-3 border-t border-slate-800">
+            <div className="p-3.5 space-y-2.5 border-t border-slate-800">
               <button
                 type="button"
                 onClick={handleSaveOriginalLocally}
-                className="w-full flex items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 font-semibold py-2.5 px-3 text-xs transition"
+                className="w-full flex items-center justify-center gap-2 rounded-lg border border-slate-700 hover:border-emerald-500/50 bg-[#090d16] text-slate-200 font-medium py-2.5 px-3 text-xs transition"
               >
                 {savedLocally ? (
                   <>
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                    บันทึกรูปต้นฉบับลงเครื่องแล้ว ✓
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    บันทึกรูปต้นฉบับลงเครื่องแล้ว
                   </>
                 ) : (
                   <>
-                    <Download className="w-4 h-4" />
-                    บันทึกรูปต้นฉบับลงเครื่องก่อน (Save Original)
+                    <Download className="w-3.5 h-3.5 text-emerald-400" />
+                    บันทึกรูปต้นฉบับลงเครื่อง
                   </>
                 )}
               </button>
 
               <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
                 {compressing ? (
-                  <span className="flex items-center gap-1.5 text-cyan-400">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    กำลังบีบอัดไฟล์สำหรับเน็ตช้า...
+                  <span className="flex items-center gap-1.5 text-slate-300">
+                    <Loader2 className="w-3 h-3 animate-spin text-emerald-400" />
+                    Compressing...
                   </span>
                 ) : processed ? (
                   <>
-                    <span>Raw: {formatBytes(processed.rawSize)}</span>
+                    <span>raw: {formatBytes(processed.rawSize)}</span>
                     <span className="text-emerald-400">
-                      Fast: {formatBytes(processed.thumbSize)}
+                      fast: {formatBytes(processed.thumbSize)}
                     </span>
-                    <span className="text-cyan-400">
-                      HD: {formatBytes(processed.originalSize)}
+                    <span className="text-slate-300">
+                      hd: {formatBytes(processed.originalSize)}
                     </span>
                   </>
                 ) : null}
@@ -323,7 +318,7 @@ export function PhotoUploader() {
           </div>
 
           {/* Guest Details Form */}
-          <div className="rounded-2xl border border-slate-800 bg-[#0f1624] p-4 space-y-4">
+          <div className="rounded-xl border border-slate-800 bg-[#0d131f] p-4 space-y-4">
             <div>
               <label className="block font-mono text-xs text-slate-300 mb-1.5">
                 guest_name <span className="text-rose-400">*</span>
@@ -335,7 +330,7 @@ export function PhotoUploader() {
                 value={guestName}
                 onChange={(e) => setGuestName(e.target.value)}
                 placeholder="ชื่อ / ชื่อเล่นของคุณ"
-                className="w-full rounded-xl border border-slate-700 bg-[#090d16] px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500 transition"
+                className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500 transition"
               />
             </div>
 
@@ -351,9 +346,9 @@ export function PhotoUploader() {
                       key={tag}
                       type="button"
                       onClick={() => setRelationTag(tag)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-mono border transition ${
+                      className={`px-2.5 py-1 rounded-md text-xs font-mono border transition ${
                         active
-                          ? "bg-emerald-500/20 border-emerald-500 text-emerald-300"
+                          ? "bg-emerald-500/15 border-emerald-500/60 text-emerald-300"
                           : "bg-[#090d16] border-slate-800 text-slate-400 hover:border-slate-700"
                       }`}
                     >
@@ -366,7 +361,7 @@ export function PhotoUploader() {
 
             <div>
               <label className="block font-mono text-xs text-slate-300 mb-1.5">
-                congrats_message
+                message
               </label>
               <textarea
                 rows={3}
@@ -374,7 +369,7 @@ export function PhotoUploader() {
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
                 placeholder="เขียนคำอวยพรสั้นๆ..."
-                className="w-full rounded-xl border border-slate-700 bg-[#090d16] px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500 transition resize-none"
+                className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500 transition resize-none"
               />
               <p className="text-right font-mono text-[10px] text-slate-500 mt-1">
                 {message.length}/500
@@ -383,24 +378,22 @@ export function PhotoUploader() {
           </div>
 
           {errorMsg && (
-            <div className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+            <div className="flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
               <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
               <span>{errorMsg}</span>
             </div>
           )}
 
           {queuedOfflineNotice && (
-            <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-3">
+            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-3">
               <div className="flex items-start gap-2.5 text-amber-200 text-xs">
                 <WifiOff className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
                 <div className="space-y-1">
                   <p className="font-semibold">
-                    บันทึกเข้าคิวออฟไลน์เรียบร้อยแล้ว!
+                    บันทึกเข้าคิวออฟไลน์เรียบร้อย
                   </p>
-                  <p className="text-amber-300/80">
-                    ตอนนี้สัญญาณไม่เสถียรหรือไม่มีเน็ต
-                    ระบบเก็บรูปและข้อความของคุณไว้ในเครื่องแล้ว
-                    และจะส่งขึ้นบอร์ดให้อัตโนมัติทันทีที่มีสัญญาณ
+                  <p className="text-amber-200/80">
+                    ระบบจะอัปโหลดขึ้นบอร์ดให้อัตโนมัติทันทีที่มีสัญญาณ
                   </p>
                 </div>
               </div>
@@ -408,28 +401,27 @@ export function PhotoUploader() {
                 <button
                   type="button"
                   onClick={resetForm}
-                  className="flex-1 rounded-xl border border-amber-500/40 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/20 transition"
+                  className="flex-1 rounded-lg border border-amber-500/40 py-2 text-xs font-medium text-amber-200 hover:bg-amber-500/20 transition"
                 >
                   ถ่ายรูปเพิ่ม
                 </button>
                 <Link
                   href="/"
-                  className="flex-1 text-center rounded-xl bg-amber-400 text-slate-950 py-2 text-xs font-semibold hover:bg-amber-300 transition"
+                  className="flex-1 text-center rounded-lg bg-amber-400 text-slate-950 py-2 text-xs font-semibold hover:bg-amber-300 transition"
                 >
-                  กลับหน้าบอร์ด
+                  กลับแกลเลอรี
                 </Link>
               </div>
             </div>
           )}
 
-          {/* Upload Progress */}
           {uploading && (
-            <div className="rounded-xl border border-slate-800 bg-[#0f1624] p-3.5 space-y-2">
+            <div className="rounded-lg border border-slate-800 bg-[#0d131f] p-3 space-y-2">
               <div className="flex items-center justify-between text-xs font-mono">
                 <span className="text-emerald-400 truncate">{statusText}</span>
                 <span className="text-slate-300">{stage1Progress}%</span>
               </div>
-              <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+              <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
                 <div
                   className="h-full bg-emerald-500 transition-all duration-200"
                   style={{ width: `${stage1Progress}%` }}
@@ -441,26 +433,25 @@ export function PhotoUploader() {
           <button
             type="submit"
             disabled={uploading || compressing || !processed || cooldownSec > 0}
-            className="w-full flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-bold py-3.5 px-4 text-sm transition shadow-lg shadow-emerald-500/20"
+            className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-semibold py-3 px-4 text-sm transition"
           >
             {uploading ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                กำลังส่งขึ้นบอร์ด...
+                กำลังอัปโหลด...
               </>
             ) : cooldownSec > 0 ? (
-              <span>รอ {cooldownSec} วินาทีก่อนส่งรูปถัดไป</span>
+              <span>รอ {cooldownSec} วินาที</span>
             ) : (
               <>
                 <Send className="w-4 h-4" />
-                อัปโหลดและโพสต์คำอวยพร
+                โพสต์คำอวยพร
               </>
             )}
           </button>
         </form>
       )}
 
-      {/* Celebratory Popup Template after Upload */}
       {publishedEntry && (
         <CongratsPopupTemplate
           entry={publishedEntry}

@@ -27,8 +27,9 @@ export const metadata: Metadata = {
     title: "GradBook",
   },
   icons: {
-    icon: "/icons/icon-192x192.svg",
-    apple: "/icons/icon-192x192.svg",
+    icon: "/icons/logo-192.png",
+    shortcut: "/icons/logo-192.png",
+    apple: "/icons/logo-512.png",
   },
 };
 

@@ -3,18 +3,17 @@
 import { useState } from "react";
 import Link from "next/link";
 import {
-  CheckCircle2,
+  Check,
   Download,
   Share2,
-  Sparkles,
-  Camera,
-  LayoutGrid,
+  ArrowRight,
   Loader2,
-  Check,
+  RotateCcw,
 } from "lucide-react";
 import type { GuestbookEntry } from "@/types/database";
 import { triggerDownload } from "@/lib/imageProcessor";
 import { shareGuestbookEntry } from "@/lib/shareHelper";
+import { SafeImage } from "@/components/ui/SafeImage";
 
 interface CongratsPopupTemplateProps {
   entry: GuestbookEntry;
@@ -56,45 +55,36 @@ export function CongratsPopupTemplate({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md overflow-y-auto">
-      <div className="w-full max-w-md rounded-2xl border border-emerald-500/40 bg-[#0f1624] shadow-2xl shadow-emerald-500/10 overflow-hidden animate-slide-up my-auto">
-        {/* Terminal Header Bar */}
-        <div className="flex items-center justify-between px-4 py-2.5 bg-[#090d16] border-b border-slate-800">
-          <div className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-rose-500/80" />
-            <span className="w-2.5 h-2.5 rounded-full bg-amber-500/80" />
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500/80" />
-            <span className="ml-2 font-mono text-[11px] text-emerald-400">
-              congrats_card.tsx
-            </span>
-          </div>
-          <span className="inline-flex items-center gap-1 font-mono text-[11px] text-emerald-300 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
-            <Sparkles className="w-3 h-3" />
-            PUBLISHED
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm overflow-y-auto">
+      <div className="w-full max-w-md rounded-xl border border-slate-800 bg-[#0d131f] shadow-2xl overflow-hidden animate-slide-up my-auto">
+        {/* Minimal CS Header */}
+        <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800/80 bg-[#090d16]">
+          <span className="font-mono text-xs text-emerald-400">
+            &gt;_ commit: published
+          </span>
+          <span className="inline-flex items-center gap-1 font-mono text-[11px] text-emerald-400">
+            <Check className="w-3.5 h-3.5" />
+            OK
           </span>
         </div>
 
-        {/* Celebratory Photo Frame */}
         <div className="p-4 space-y-4">
-          <div className="relative rounded-xl overflow-hidden border border-slate-800 bg-black aspect-[4/3]">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
+          <div className="relative rounded-lg overflow-hidden border border-slate-800 bg-black aspect-[4/3]">
+            <SafeImage
               src={localPreviewUrl || entry.thumb_image_url}
               alt={`Congrats from ${entry.guest_name}`}
               className="w-full h-full object-cover"
             />
             <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent p-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <p className="font-mono text-[11px] text-emerald-400">
-                    &gt; congrats(&quot;{graduateName}&quot;)
-                  </p>
-                  <p className="text-sm font-bold text-white">
-                    {entry.guest_name}
-                  </p>
-                </div>
+              <p className="font-mono text-[11px] text-emerald-400">
+                &gt; congrats(&quot;{graduateName}&quot;)
+              </p>
+              <div className="flex items-center justify-between gap-2 mt-0.5">
+                <p className="text-sm font-semibold text-white truncate">
+                  {entry.guest_name}
+                </p>
                 {entry.relation_tag && (
-                  <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-slate-900/90 text-cyan-300 border border-cyan-500/30">
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-slate-700/80 shrink-0">
                     {entry.relation_tag}
                   </span>
                 )}
@@ -103,75 +93,68 @@ export function CongratsPopupTemplate({
           </div>
 
           {entry.message && (
-            <div className="rounded-xl bg-[#090d16] border border-slate-800 p-3">
-              <p className="font-mono text-[11px] text-slate-500 mb-1">
-                {"// message"}
-              </p>
-              <p className="text-sm text-slate-200 leading-relaxed">
-                &ldquo;{entry.message}&rdquo;
-              </p>
-            </div>
+            <p className="text-sm text-slate-200 leading-relaxed border-l-2 border-emerald-500/50 pl-3">
+              {entry.message}
+            </p>
           )}
 
-          {/* Stage 2 HD Backup Progress */}
-          <div className="rounded-xl bg-slate-900/70 border border-slate-800 px-3 py-2 flex items-center justify-between text-xs">
+          {/* Stage 2 HD Backup Status */}
+          <div className="flex items-center justify-between text-xs font-mono text-slate-400 border border-slate-800/80 rounded-lg px-3 py-2 bg-[#090d16]">
             {stage2Done ? (
-              <div className="flex items-center gap-2 text-emerald-400 font-mono">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>HD Original synced to Cloud ✓</span>
-              </div>
+              <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                <Check className="w-3.5 h-3.5" />
+                HD original synced
+              </span>
             ) : (
-              <div className="flex items-center gap-2 text-cyan-300 font-mono w-full">
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                <span className="truncate">
-                  Syncing HD backup... {stage2Progress}%
-                </span>
-              </div>
+              <span className="inline-flex items-center gap-1.5 text-slate-300">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                Syncing HD... {stage2Progress}%
+              </span>
             )}
           </div>
 
-          {/* Action Buttons */}
-          <div className="grid grid-cols-2 gap-2.5">
+          {/* Minimal Actions */}
+          <div className="grid grid-cols-2 gap-2">
             <button
               onClick={handleDownload}
-              className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 hover:border-slate-500 bg-slate-900 text-slate-100 py-2.5 px-3 text-xs font-semibold transition"
+              className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-800 hover:border-slate-700 bg-[#090d16] text-slate-200 py-2.5 px-3 text-xs font-medium transition"
             >
-              <Download className="w-4 h-4 text-emerald-400" />
-              เซฟรูปลงเครื่อง
+              <Download className="w-3.5 h-3.5 text-emerald-400" />
+              เซฟรูป
             </button>
 
             <button
               onClick={handleShare}
-              className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 hover:border-slate-500 bg-slate-900 text-slate-100 py-2.5 px-3 text-xs font-semibold transition"
+              className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-800 hover:border-slate-700 bg-[#090d16] text-slate-200 py-2.5 px-3 text-xs font-medium transition"
             >
               {shareState === "copied" ? (
                 <>
-                  <Check className="w-4 h-4 text-emerald-400" />
-                  คัดลอกลิงก์แล้ว!
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  คัดลอกแล้ว
                 </>
               ) : (
                 <>
-                  <Share2 className="w-4 h-4 text-cyan-400" />
-                  แชร์รูปนี้
+                  <Share2 className="w-3.5 h-3.5 text-slate-300" />
+                  แชร์
                 </>
               )}
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 pt-1">
+          <div className="grid grid-cols-2 gap-2">
             <button
               onClick={onTakeAnother}
-              className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-800 hover:bg-slate-800/60 text-slate-300 py-2.5 px-3 text-xs font-medium transition"
+              className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-800 hover:bg-slate-800/50 text-slate-400 hover:text-slate-200 py-2.5 px-3 text-xs transition"
             >
-              <Camera className="w-4 h-4" />
-              ถ่ายเพิ่มอีก
+              <RotateCcw className="w-3.5 h-3.5" />
+              ถ่ายเพิ่ม
             </button>
             <Link
               href="/"
-              className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold py-2.5 px-3 text-xs transition"
+              className="flex items-center justify-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold py-2.5 px-3 text-xs transition"
             >
-              <LayoutGrid className="w-4 h-4" />
-              ดูรูปคนอื่นๆ
+              <span>ดูแกลเลอรี</span>
+              <ArrowRight className="w-3.5 h-3.5" />
             </Link>
           </div>
         </div>

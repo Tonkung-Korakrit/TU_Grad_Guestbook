@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -10,8 +10,18 @@ import {
   Trash2,
   Loader2,
   Shield,
+  Pencil,
+  Plus,
+  X,
+  Search,
+  RefreshCw,
 } from "lucide-react";
-import type { GuestbookEntry } from "@/types/database";
+import { GuestbookEntry, RELATION_TAGS } from "@/types/database";
+import { SafeImage, FALLBACK_IMAGE_SRC } from "@/components/ui/SafeImage";
+import { processDualImage } from "@/lib/imageProcessor";
+import { uploadWithProgress } from "@/lib/retryFetch";
+
+type FilterMode = "all" | "visible" | "hidden";
 
 export default function AdminPage() {
   const [password, setPassword] = useState("");
@@ -20,6 +30,26 @@ export default function AdminPage() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  const [filterMode, setFilterMode] = useState<FilterMode>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+
+  // Edit modal state
+  const [editingEntry, setEditingEntry] = useState<GuestbookEntry | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editTag, setEditTag] = useState("");
+  const [editMessage, setEditMessage] = useState("");
+  const [editVisible, setEditVisible] = useState(true);
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  // Create modal state
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [createName, setCreateName] = useState("");
+  const [createTag, setCreateTag] = useState<string>("CS Friend");
+  const [createMessage, setCreateMessage] = useState("");
+  const [createFile, setCreateFile] = useState<File | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
 
   const fetchEntries = async (pwd: string) => {
     setLoading(true);
@@ -49,6 +79,20 @@ export default function AdminPage() {
     void fetchEntries(password);
   };
 
+  const filteredEntries = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return entries.filter((entry) => {
+      if (filterMode === "visible" && !entry.is_visible) return false;
+      if (filterMode === "hidden" && entry.is_visible) return false;
+      if (!q) return true;
+      return (
+        entry.guest_name.toLowerCase().includes(q) ||
+        (entry.message || "").toLowerCase().includes(q) ||
+        (entry.relation_tag || "").toLowerCase().includes(q)
+      );
+    });
+  }, [entries, filterMode, searchQuery]);
+
   const handleToggleVisibility = async (entry: GuestbookEntry) => {
     setBusyId(entry.id);
     try {
@@ -68,6 +112,142 @@ export default function AdminPage() {
       }
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const openEditModal = (entry: GuestbookEntry) => {
+    setEditingEntry(entry);
+    setEditName(entry.guest_name);
+    setEditTag(entry.relation_tag || "");
+    setEditMessage(entry.message || "");
+    setEditVisible(entry.is_visible);
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingEntry) return;
+    setSavingEdit(true);
+    try {
+      const res = await fetch("/api/admin/moderate", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "x-admin-password": password,
+        },
+        body: JSON.stringify({
+          id: editingEntry.id,
+          guest_name: editName,
+          relation_tag: editTag || null,
+          message: editMessage || null,
+          is_visible: editVisible,
+        }),
+      });
+      if (res.ok) {
+        const { entry: updated } = await res.json();
+        setEntries((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item))
+        );
+        setEditingEntry(null);
+      }
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleCreateEntry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreateError(null);
+    if (!createName.trim()) {
+      setCreateError("กรุณากรอกชื่อผู้ส่ง");
+      return;
+    }
+
+    setCreating(true);
+    try {
+      let thumbUrl = FALLBACK_IMAGE_SRC;
+      let thumbKey = "local-fallback";
+      let originalUrl: string | null = null;
+      let originalKey: string | null = null;
+
+      if (createFile) {
+        const dual = await processDualImage(createFile);
+        const presignThumb = await fetch("/api/presign", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            stage: "thumb",
+            contentType: dual.thumbnail.type || "image/webp",
+            fileSize: dual.thumbnail.size,
+          }),
+        });
+        if (!presignThumb.ok) {
+          throw new Error("ไม่สามารถอัปโหลดรูปภาพไปยัง R2 ได้");
+        }
+        const thumbData = await presignThumb.json();
+        await uploadWithProgress(
+          thumbData.presignedUrl,
+          dual.thumbnail,
+          dual.thumbnail.type || "image/webp"
+        );
+        thumbUrl = thumbData.publicUrl;
+        thumbKey = thumbData.storageKey;
+
+        const presignOrig = await fetch("/api/presign", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            stage: "original",
+            contentType: dual.original.type || "image/jpeg",
+            fileSize: dual.original.size,
+          }),
+        });
+        if (presignOrig.ok) {
+          const origData = await presignOrig.json();
+          await uploadWithProgress(
+            origData.presignedUrl,
+            dual.original,
+            dual.original.type || "image/jpeg"
+          );
+          originalUrl = origData.publicUrl;
+          originalKey = origData.storageKey;
+        }
+      }
+
+      const res = await fetch("/api/admin/moderate", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-admin-password": password,
+        },
+        body: JSON.stringify({
+          guest_name: createName.trim(),
+          relation_tag: createTag || null,
+          message: createMessage.trim() || null,
+          thumb_image_url: thumbUrl,
+          thumb_storage_key: thumbKey,
+          original_image_url: originalUrl,
+          original_storage_key: originalKey,
+          is_visible: true,
+        }),
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || "สร้างรายการไม่สำเร็จ");
+      }
+
+      const { entry } = await res.json();
+      setEntries((prev) => [entry, ...prev]);
+      setShowCreateModal(false);
+      setCreateName("");
+      setCreateMessage("");
+      setCreateFile(null);
+    } catch (err) {
+      setCreateError(
+        err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการสร้างรายการ"
+      );
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -91,9 +271,12 @@ export default function AdminPage() {
     }
   };
 
+  const visibleCount = entries.filter((e) => e.is_visible).length;
+  const hiddenCount = entries.length - visibleCount;
+
   return (
     <div className="min-h-screen flex flex-col">
-      <header className="border-b border-slate-800 bg-[#090d16]/90 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-slate-800 bg-[#090d16]/90 backdrop-blur-md">
         <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between">
           <Link
             href="/"
@@ -109,18 +292,18 @@ export default function AdminPage() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-5xl w-full mx-auto px-4 py-8">
+      <main className="flex-1 max-w-5xl w-full mx-auto px-4 py-6">
         {!authenticated ? (
           <form
             onSubmit={handleLogin}
-            className="max-w-sm mx-auto rounded-2xl border border-slate-800 bg-[#0f1624] p-6 space-y-4"
+            className="max-w-sm mx-auto rounded-xl border border-slate-800 bg-[#0d131f] p-6 space-y-4 mt-8"
           >
             <div className="flex items-center gap-2 text-emerald-400 font-mono text-xs">
               <Lock className="w-4 h-4" />
-              <span>&gt; sudo auth --admin</span>
+              <span>&gt;_ sudo auth --admin</span>
             </div>
-            <h1 className="text-lg font-bold text-slate-100">
-              Admin Moderation
+            <h1 className="text-base font-semibold text-slate-100">
+              Admin CRUD Console
             </h1>
             <input
               type="password"
@@ -128,13 +311,13 @@ export default function AdminPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="กรอก ADMIN_PASSWORD"
-              className="w-full rounded-xl border border-slate-700 bg-[#090d16] px-3.5 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+              className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3.5 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
             />
             {errorMsg && <p className="text-xs text-rose-400">{errorMsg}</p>}
             <button
               type="submit"
               disabled={loading}
-              className="w-full rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold py-2.5 text-sm transition flex items-center justify-center gap-2"
+              className="w-full rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold py-2.5 text-sm transition flex items-center justify-center gap-2"
             >
               {loading && <Loader2 className="w-4 h-4 animate-spin" />}
               เข้าสู่ระบบ
@@ -142,55 +325,120 @@ export default function AdminPage() {
           </form>
         ) : (
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h1 className="text-lg font-bold text-slate-100">
-                จัดการรูปทั้งหมด ({entries.length})
-              </h1>
-              <button
-                onClick={() => void fetchEntries(password)}
-                className="text-xs font-mono text-emerald-400 hover:underline"
-              >
-                refresh()
-              </button>
+            {/* Top Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h1 className="text-base font-semibold text-slate-100">
+                  จัดการข้อมูลทั้งหมด ({entries.length})
+                </h1>
+                <p className="font-mono text-[11px] text-slate-400">
+                  visible: {visibleCount} | hidden: {hiddenCount}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => void fetchEntries(password)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 hover:border-slate-700 bg-[#0d131f] px-3 py-2 text-xs text-slate-300 transition"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  รีเฟรช
+                </button>
+                <button
+                  onClick={() => setShowCreateModal(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold px-3 py-2 text-xs transition"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  เพิ่มรายการ
+                </button>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {entries.map((entry) => (
+            {/* Search & Filter */}
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="ค้นหาชื่อ, ข้อความ, แท็ก..."
+                  className="w-full rounded-lg border border-slate-800 bg-[#0d131f] pl-9 pr-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div className="flex gap-1.5">
+                {(["all", "visible", "hidden"] as FilterMode[]).map((mode) => (
+                  <button
+                    key={mode}
+                    onClick={() => setFilterMode(mode)}
+                    className={`px-3 py-2 rounded-lg font-mono text-xs border transition ${
+                      filterMode === mode
+                        ? "bg-emerald-500/15 border-emerald-500/60 text-emerald-300"
+                        : "bg-[#0d131f] border-slate-800 text-slate-400 hover:border-slate-700"
+                    }`}
+                  >
+                    {mode}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Entries Grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              {filteredEntries.map((entry) => (
                 <div
                   key={entry.id}
-                  className={`rounded-2xl border p-3 space-y-3 bg-[#0f1624] ${
+                  className={`rounded-xl border p-3 space-y-3 bg-[#0d131f] ${
                     entry.is_visible
                       ? "border-slate-800"
-                      : "border-amber-500/40 opacity-65"
+                      : "border-amber-500/40 opacity-70"
                   }`}
                 >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
+                  <SafeImage
                     src={entry.thumb_image_url}
                     alt={entry.guest_name}
-                    className="w-full aspect-[4/3] object-cover rounded-xl bg-black"
+                    className="w-full aspect-[4/3] object-cover rounded-lg bg-black border border-slate-800/80"
                   />
-                  <div>
+                  <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <p className="font-semibold text-sm text-slate-100 truncate">
                         {entry.guest_name}
                       </p>
-                      <span className="font-mono text-[10px] text-slate-400">
+                      <span
+                        className={`font-mono text-[10px] px-1.5 py-0.5 rounded border ${
+                          entry.is_visible
+                            ? "text-emerald-400 border-emerald-500/30 bg-emerald-500/10"
+                            : "text-amber-300 border-amber-500/30 bg-amber-500/10"
+                        }`}
+                      >
                         {entry.is_visible ? "VISIBLE" : "HIDDEN"}
                       </span>
                     </div>
+                    {entry.relation_tag && (
+                      <p className="font-mono text-[10px] text-slate-400">
+                        {entry.relation_tag}
+                      </p>
+                    )}
                     {entry.message && (
-                      <p className="text-xs text-slate-400 mt-1 line-clamp-2">
+                      <p className="text-xs text-slate-300 line-clamp-2">
                         {entry.message}
                       </p>
                     )}
                   </div>
 
-                  <div className="flex gap-2">
+                  <div className="grid grid-cols-3 gap-1.5 pt-1">
+                    <button
+                      disabled={busyId === entry.id}
+                      onClick={() => openEditModal(entry)}
+                      className="flex items-center justify-center gap-1 rounded-lg border border-slate-800 hover:border-slate-600 bg-[#090d16] py-2 text-xs text-slate-200 transition"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      แก้ไข
+                    </button>
                     <button
                       disabled={busyId === entry.id}
                       onClick={() => void handleToggleVisibility(entry)}
-                      className="flex-1 flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 hover:border-slate-500 py-2 text-xs text-slate-200 transition"
+                      className="flex items-center justify-center gap-1 rounded-lg border border-slate-800 hover:border-slate-600 bg-[#090d16] py-2 text-xs text-slate-200 transition"
                     >
                       {entry.is_visible ? (
                         <>
@@ -207,7 +455,7 @@ export default function AdminPage() {
                     <button
                       disabled={busyId === entry.id}
                       onClick={() => void handleDelete(entry.id)}
-                      className="flex items-center justify-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 px-3 py-2 text-xs text-rose-300 transition"
+                      className="flex items-center justify-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 py-2 text-xs text-rose-300 transition"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       ลบ
@@ -219,6 +467,206 @@ export default function AdminPage() {
           </div>
         )}
       </main>
+
+      {/* Edit Entry Modal */}
+      {editingEntry && (
+        <div
+          onClick={() => setEditingEntry(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleSaveEdit}
+            className="w-full max-w-md rounded-xl border border-slate-800 bg-[#0d131f] p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-mono text-xs text-emerald-400">
+                &gt;_ edit_entry
+              </span>
+              <button
+                type="button"
+                onClick={() => setEditingEntry(null)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block font-mono text-xs text-slate-300 mb-1">
+                guest_name
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={60}
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block font-mono text-xs text-slate-300 mb-1">
+                relation_tag
+              </label>
+              <input
+                type="text"
+                maxLength={30}
+                value={editTag}
+                onChange={(e) => setEditTag(e.target.value)}
+                className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block font-mono text-xs text-slate-300 mb-1">
+                message
+              </label>
+              <textarea
+                rows={3}
+                maxLength={500}
+                value={editMessage}
+                onChange={(e) => setEditMessage(e.target.value)}
+                className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500 resize-none"
+              />
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={editVisible}
+                onChange={(e) => setEditVisible(e.target.checked)}
+                className="accent-emerald-500"
+              />
+              แสดงบนบอร์ดสาธารณะ (is_visible)
+            </label>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditingEntry(null)}
+                className="flex-1 rounded-lg border border-slate-800 py-2 text-xs text-slate-300 hover:bg-slate-800/60"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className="flex-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold py-2 text-xs flex items-center justify-center gap-1.5"
+              >
+                {savingEdit && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                บันทึก
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Create Entry Modal */}
+      {showCreateModal && (
+        <div
+          onClick={() => setShowCreateModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleCreateEntry}
+            className="w-full max-w-md rounded-xl border border-slate-800 bg-[#0d131f] p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-mono text-xs text-emerald-400">
+                &gt;_ create_entry
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block font-mono text-xs text-slate-300 mb-1">
+                photo (optional — ใช้ภาพ default หากไม่เลือก)
+              </label>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) => setCreateFile(e.target.files?.[0] || null)}
+                className="w-full text-xs text-slate-300 file:mr-3 file:rounded-md file:border-0 file:bg-slate-800 file:px-3 file:py-1.5 file:text-xs file:text-slate-200 hover:file:bg-slate-700"
+              />
+            </div>
+
+            <div>
+              <label className="block font-mono text-xs text-slate-300 mb-1">
+                guest_name *
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={60}
+                value={createName}
+                onChange={(e) => setCreateName(e.target.value)}
+                className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block font-mono text-xs text-slate-300 mb-1">
+                relation_tag
+              </label>
+              <select
+                value={createTag}
+                onChange={(e) => setCreateTag(e.target.value)}
+                className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+              >
+                {RELATION_TAGS.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-mono text-xs text-slate-300 mb-1">
+                message
+              </label>
+              <textarea
+                rows={3}
+                maxLength={500}
+                value={createMessage}
+                onChange={(e) => setCreateMessage(e.target.value)}
+                className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500 resize-none"
+              />
+            </div>
+
+            {createError && (
+              <p className="text-xs text-rose-400">{createError}</p>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                className="flex-1 rounded-lg border border-slate-800 py-2 text-xs text-slate-300 hover:bg-slate-800/60"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="submit"
+                disabled={creating}
+                className="flex-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold py-2 text-xs flex items-center justify-center gap-1.5"
+              >
+                {creating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                สร้างรายการ
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

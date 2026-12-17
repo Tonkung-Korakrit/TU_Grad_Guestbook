@@ -1,5 +1,6 @@
 import { getSupabaseClient } from "./supabase";
 import { retryFetch, uploadWithProgress } from "./retryFetch";
+import { setMyLatestEntryId } from "./clientFingerprint";
 import {
   enqueuePendingUpload,
   getPendingUploads,
@@ -176,6 +177,7 @@ export async function executeTwoStageUpload(
     }
 
     const entry = data as GuestbookEntry;
+    setMyLatestEntryId(entry.id);
     callbacks?.onStage1Complete?.(entry);
 
     // Stage 2: Fire-and-forget / background HD upload (non-blocking for user celebration)

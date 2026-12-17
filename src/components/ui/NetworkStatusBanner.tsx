@@ -92,7 +92,7 @@ export function NetworkStatusBanner({
   }
 
   return (
-    <div className="max-w-6xl mx-auto px-4 pt-3 space-y-2">
+    <div className="max-w-3xl mx-auto px-4 pt-3 space-y-2">
       {!isOnline && (
         <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
           <div className="flex items-center gap-2">
