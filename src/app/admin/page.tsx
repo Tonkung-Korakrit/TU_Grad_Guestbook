@@ -6,7 +6,6 @@ import {
   ArrowLeft,
   Eye,
   EyeOff,
-  Lock,
   Trash2,
   Loader2,
   Shield,
@@ -293,7 +292,7 @@ export default function AdminPage() {
           </Link>
           <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-400">
             <Shield className="w-4 h-4" />
-            <span>ผู้ดูแลระบบ</span>
+            <span>Korakrit_P</span>
           </div>
         </div>
       </header>
@@ -305,18 +304,18 @@ export default function AdminPage() {
             className="max-w-sm mx-auto rounded-xl border border-slate-800 bg-[#0d131f] p-6 space-y-4 mt-8"
           >
             <div className="flex items-center gap-2 text-emerald-400 text-xs font-medium">
-              <Lock className="w-4 h-4" />
-              <span>ยืนยันตัวตนผู้ดูแลระบบ</span>
+              {/* <Lock className="w-4 h-4" /> */}
+              <span>Authentication Korakrit_P</span>
             </div>
             <h1 className="text-base font-semibold text-slate-100">
-              จัดการข้อมูลสมุดอวยพร
+              Manage Guestbook
             </h1>
             <input
               type="password"
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="กรอกรหัสผ่านผู้ดูแล"
+              placeholder="xxxxxxx"
               className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3.5 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
             />
             {errorMsg && <p className="text-xs text-rose-400">{errorMsg}</p>}
@@ -326,7 +325,7 @@ export default function AdminPage() {
               className="w-full rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold py-2.5 text-sm transition flex items-center justify-center gap-2"
             >
               {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-              เข้าสู่ระบบ
+              Login
             </button>
           </form>
         ) : (

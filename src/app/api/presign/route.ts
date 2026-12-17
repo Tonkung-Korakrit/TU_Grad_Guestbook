@@ -8,6 +8,7 @@ import {
   getR2PublicUrl,
   isR2Configured,
 } from "@/lib/r2";
+import { validateGuestbookContent } from "@/lib/profanityFilter";
 
 const ALLOWED_MIME_TYPES: Record<string, string> = {
   "image/webp": "webp",
@@ -31,12 +32,34 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const { stage, contentType, fileSize, entryId } = body as {
+    const {
+      stage,
+      contentType,
+      fileSize,
+      entryId,
+      guestName,
+      relationTag,
+      message,
+    } = body as {
       stage?: "thumb" | "original";
       contentType?: string;
       fileSize?: number;
       entryId?: string;
+      guestName?: string;
+      relationTag?: string | null;
+      message?: string | null;
     };
+
+    if (stage === "thumb" && guestName !== undefined) {
+      const profanityError = validateGuestbookContent({
+        guestName,
+        relationTag,
+        message,
+      });
+      if (profanityError) {
+        return NextResponse.json({ error: profanityError }, { status: 400 });
+      }
+    }
 
     if (stage !== "thumb" && stage !== "original") {
       return NextResponse.json(

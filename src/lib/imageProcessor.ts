@@ -212,18 +212,32 @@ export async function triggerDownload(
     return;
   }
 
-  try {
-    const response = await fetch(source, { mode: "cors" });
-    if (!response.ok) throw new Error("Fetch failed");
-    const blob = await response.blob();
-    await triggerDownload(blob, filename);
-  } catch {
-    // Fallback if CORS blocks blob fetch
+  // Local public image (e.g. /images/fallback-photo.jpg)
+  if (source.startsWith("/")) {
     const link = document.createElement("a");
     link.href = source;
     link.download = filename;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    return;
+  }
+
+  // Proxy remote R2 URL through same-origin /api/download with Content-Disposition: attachment
+  // so every browser (iOS, Android, PC) downloads immediately on first tap without CORS failure.
+  const proxyUrl = `/api/download?url=${encodeURIComponent(
+    source
+  )}&name=${encodeURIComponent(filename)}`;
+
+  try {
+    const response = await fetch(proxyUrl);
+    if (!response.ok) throw new Error("Proxy download failed");
+    const blob = await response.blob();
+    await triggerDownload(blob, filename);
+  } catch {
+    const link = document.createElement("a");
+    link.href = proxyUrl;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     link.remove();

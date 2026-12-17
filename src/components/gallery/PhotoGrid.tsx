@@ -491,10 +491,11 @@ export function PhotoGrid({
         </div>
         <Link
           href="/upload"
-          className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-semibold text-xs sm:text-sm px-5 py-2.5 transition"
+          aria-label="ถ่ายรูป"
+          title="ถ่ายรูป"
+          className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 shadow-xl shadow-emerald-500/25 transition"
         >
-          <Camera className="w-4 h-4" />
-          <span>ถ่ายรูป</span>
+          <Camera className="w-7 h-7" />
         </Link>
       </div>
     );
@@ -687,9 +688,9 @@ export function PhotoGrid({
           </div>
         )}
 
-        {/* Bottom Action Bar */}
-        <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
-          <div className="flex items-center gap-2 min-w-[76px]">
+        {/* Bottom Action Bar: Large Icon-Only Camera Button overlapping bottom edge of strip without blocking strip taps */}
+        <div className="relative z-30 -mt-7 flex items-end justify-between gap-2 text-[11px] font-mono text-slate-400 pointer-events-none">
+          <div className="flex items-center gap-2 min-w-[76px] pb-1.5 pointer-events-auto">
             <span>
               [{safeHeroIndex + 1}/{entries.length}]
             </span>
@@ -707,13 +708,14 @@ export function PhotoGrid({
 
           <Link
             href="/upload"
-            className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500 hover:bg-emerald-400 active:scale-[0.97] text-slate-950 font-sans font-semibold text-xs px-5 py-2 shadow-lg shadow-emerald-500/20 transition"
+            aria-label="ถ่ายรูป"
+            title="ถ่ายรูป"
+            className="pointer-events-auto inline-flex items-center justify-center w-16 h-16 rounded-full bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 ring-4 ring-[#090d16] shadow-[0_8px_28px_rgba(16,185,129,0.45)] transition"
           >
-            <Camera className="w-3.5 h-3.5" />
-            <span>ถ่ายรูป</span>
+            <Camera className="w-7 h-7" />
           </Link>
 
-          <div className="min-w-[76px] flex justify-end">
+          <div className="min-w-[76px] flex justify-end pb-1 pointer-events-auto">
             <button
               type="button"
               onClick={() => setShowAllGrid(true)}

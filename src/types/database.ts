@@ -25,7 +25,7 @@ export interface NewGuestbookEntry {
   client_fingerprint?: string | null;
 }
 
-export const MAX_GUEST_NAME_LENGTH = 100;
+export const MAX_GUEST_NAME_LENGTH = 40;
 export const MAX_RELATION_TAG_LENGTH = 30;
 export const MAX_MESSAGE_LENGTH = 150;
 

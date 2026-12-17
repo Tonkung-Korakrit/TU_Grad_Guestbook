@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   X,
   Heart,
@@ -54,12 +54,66 @@ export function PhotoModal({
 
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
-  const [isDragging, setIsDragging] = useState(false);
+  const [isInteracting, setIsInteracting] = useState(false);
 
-  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
-  const pinchStartDistRef = useRef<number | null>(null);
-  const pinchStartScaleRef = useRef<number>(1);
-  const lastTapRef = useRef<number>(0);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const mouseDragStart = useRef<{ x: number; y: number } | null>(null);
+  const touchPanStart = useRef<{ x: number; y: number } | null>(null);
+  const pinchStartDist = useRef<number | null>(null);
+  const pinchStartScale = useRef<number>(1);
+  const lastTapTime = useRef<number>(0);
+
+  const clampOffset = useCallback(
+    (x: number, y: number, targetScale: number) => {
+      if (targetScale <= 1) return { x: 0, y: 0 };
+      const rect = viewportRef.current?.getBoundingClientRect();
+      const maxX = rect ? ((targetScale - 1) * rect.width) / 2 : 240;
+      const maxY = rect ? ((targetScale - 1) * rect.height) / 2 : 240;
+      return {
+        x: Math.max(-maxX, Math.min(maxX, x)),
+        y: Math.max(-maxY, Math.min(maxY, y)),
+      };
+    },
+    []
+  );
+
+  const applyZoom = useCallback(
+    (nextScale: number) => {
+      const clamped = Math.min(MAX_SCALE, Math.max(MIN_SCALE, nextScale));
+      setScale(clamped);
+      setOffset((prev) => clampOffset(prev.x, prev.y, clamped));
+    },
+    [clampOffset]
+  );
+
+  const resetZoom = useCallback(() => {
+    setIsInteracting(false);
+    setScale(1);
+    setOffset({ x: 0, y: 0 });
+  }, []);
+
+  const toggleDoubleTapZoom = useCallback(
+    (clientX?: number, clientY?: number) => {
+      setIsInteracting(false);
+      if (scale > 1.2) {
+        resetZoom();
+        return;
+      }
+
+      const nextScale = 2.4;
+      const rect = viewportRef.current?.getBoundingClientRect();
+      if (rect && clientX !== undefined && clientY !== undefined) {
+        const dx = rect.left + rect.width / 2 - clientX;
+        const dy = rect.top + rect.height / 2 - clientY;
+        setScale(nextScale);
+        setOffset(clampOffset(dx * 0.9, dy * 0.9, nextScale));
+      } else {
+        setScale(nextScale);
+        setOffset({ x: 0, y: 0 });
+      }
+    },
+    [clampOffset, resetZoom, scale]
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -69,59 +123,60 @@ export function PhotoModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
 
-  const resetZoom = () => {
-    setScale(1);
-    setOffset({ x: 0, y: 0 });
-  };
+  // Non-passive wheel listener for smooth desktop zoom without page scroll
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
 
-  const applyZoom = (nextScale: number) => {
-    const clamped = Math.min(MAX_SCALE, Math.max(MIN_SCALE, nextScale));
-    setScale(clamped);
-    if (clamped <= 1) {
-      setOffset({ x: 0, y: 0 });
-    }
-  };
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.25 : -0.25;
+      setScale((prev) => {
+        const next = Math.min(
+          MAX_SCALE,
+          Math.max(MIN_SCALE, Number((prev + delta).toFixed(2)))
+        );
+        setOffset((cur) => clampOffset(cur.x, cur.y, next));
+        return next;
+      });
+    };
 
-  const toggleDoubleTapZoom = () => {
-    if (scale > 1.2) {
-      resetZoom();
-    } else {
-      setScale(2.2);
-    }
-  };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [clampOffset]);
 
-  const handleWheel = (e: React.WheelEvent) => {
-    e.preventDefault();
-    const delta = e.deltaY < 0 ? 0.3 : -0.3;
-    applyZoom(Number((scale + delta).toFixed(2)));
-  };
+  // Desktop mouse drag panning
+  useEffect(() => {
+    const onMouseMove = (e: MouseEvent) => {
+      if (!mouseDragStart.current) return;
+      const rawX = e.clientX - mouseDragStart.current.x;
+      const rawY = e.clientY - mouseDragStart.current.y;
+      setOffset(clampOffset(rawX, rawY, scale));
+    };
 
-  const handlePointerDown = (e: React.PointerEvent) => {
+    const onMouseUp = () => {
+      if (mouseDragStart.current) {
+        mouseDragStart.current = null;
+        setIsInteracting(false);
+      }
+    };
+
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+    return () => {
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+    };
+  }, [clampOffset, scale]);
+
+  const handleMouseDown = (e: React.MouseEvent) => {
     if (scale <= 1) return;
-    setIsDragging(true);
-    dragStartRef.current = {
+    e.preventDefault();
+    setIsInteracting(true);
+    mouseDragStart.current = {
       x: e.clientX - offset.x,
       y: e.clientY - offset.y,
     };
-  };
-
-  const handlePointerMove = (e: React.PointerEvent) => {
-    if (!isDragging || !dragStartRef.current || scale <= 1) return;
-    const maxPan = (scale - 1) * 180;
-    const nextX = Math.max(
-      -maxPan,
-      Math.min(maxPan, e.clientX - dragStartRef.current.x)
-    );
-    const nextY = Math.max(
-      -maxPan,
-      Math.min(maxPan, e.clientY - dragStartRef.current.y)
-    );
-    setOffset({ x: nextX, y: nextY });
-  };
-
-  const handlePointerUp = () => {
-    setIsDragging(false);
-    dragStartRef.current = null;
   };
 
   const getTouchDistance = (touches: React.TouchList) => {
@@ -132,33 +187,68 @@ export function PhotoModal({
 
   const handleTouchStart = (e: React.TouchEvent) => {
     if (e.touches.length === 2) {
-      pinchStartDistRef.current = getTouchDistance(e.touches);
-      pinchStartScaleRef.current = scale;
+      setIsInteracting(true);
+      touchPanStart.current = null;
+      pinchStartDist.current = getTouchDistance(e.touches);
+      pinchStartScale.current = scale;
       return;
     }
 
     if (e.touches.length === 1) {
+      const touch = e.touches[0];
       const now = Date.now();
-      if (now - lastTapRef.current < 280) {
-        toggleDoubleTapZoom();
-        lastTapRef.current = 0;
-      } else {
-        lastTapRef.current = now;
+      if (now - lastTapTime.current < 280) {
+        lastTapTime.current = 0;
+        touchPanStart.current = null;
+        toggleDoubleTapZoom(touch.clientX, touch.clientY);
+        return;
+      }
+      lastTapTime.current = now;
+
+      if (scale > 1) {
+        setIsInteracting(true);
+        touchPanStart.current = {
+          x: touch.clientX - offset.x,
+          y: touch.clientY - offset.y,
+        };
       }
     }
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
-    if (e.touches.length === 2 && pinchStartDistRef.current) {
+    if (e.touches.length === 2 && pinchStartDist.current) {
       const currentDist = getTouchDistance(e.touches);
-      const ratio = currentDist / pinchStartDistRef.current;
-      applyZoom(Number((pinchStartScaleRef.current * ratio).toFixed(2)));
+      const ratio = currentDist / pinchStartDist.current;
+      const next = Math.min(
+        MAX_SCALE,
+        Math.max(MIN_SCALE, pinchStartScale.current * ratio)
+      );
+      setScale(next);
+      setOffset((prev) => clampOffset(prev.x, prev.y, next));
+      return;
+    }
+
+    if (e.touches.length === 1 && touchPanStart.current && scale > 1) {
+      const touch = e.touches[0];
+      const rawX = touch.clientX - touchPanStart.current.x;
+      const rawY = touch.clientY - touchPanStart.current.y;
+      setOffset(clampOffset(rawX, rawY, scale));
     }
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
     if (e.touches.length < 2) {
-      pinchStartDistRef.current = null;
+      pinchStartDist.current = null;
+    }
+    if (e.touches.length === 0) {
+      touchPanStart.current = null;
+      setIsInteracting(false);
+    } else if (e.touches.length === 1 && scale > 1) {
+      const touch = e.touches[0];
+      touchPanStart.current = {
+        x: touch.clientX - offset.x,
+        y: touch.clientY - offset.y,
+      };
     }
   };
 
@@ -256,25 +346,23 @@ export function PhotoModal({
           </div>
         </div>
 
-        {/* IG-style Photo Viewport with Pinch / Double-Tap / Pan Zoom */}
+        {/* IG-style Photo Viewport with Smooth Pinch / Double-Tap / Pan Zoom */}
         <div
-          onWheel={handleWheel}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
+          ref={viewportRef}
+          onMouseDown={handleMouseDown}
           onTouchStart={handleTouchStart}
           onTouchMove={handleTouchMove}
           onTouchEnd={handleTouchEnd}
-          onDoubleClick={toggleDoubleTapZoom}
-          className={`relative flex-1 min-h-[260px] max-h-[54dvh] bg-black flex items-center justify-center overflow-hidden select-none ${
+          onDoubleClick={(e) => toggleDoubleTapZoom(e.clientX, e.clientY)}
+          className={`relative flex-1 min-h-[260px] max-h-[54dvh] bg-black flex items-center justify-center overflow-hidden select-none touch-none ${
             scale > 1 ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in"
           }`}
-          style={{ touchAction: scale > 1 ? "none" : "pinch-zoom" }}
         >
           <div
             className={
-              isDragging ? "" : "transition-transform duration-200 ease-out"
+              isInteracting
+                ? "will-change-transform"
+                : "transition-transform duration-200 ease-out will-change-transform"
             }
             style={{
               transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})`,

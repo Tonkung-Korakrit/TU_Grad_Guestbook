@@ -1,6 +1,7 @@
 import { getSupabaseClient } from "./supabase";
 import { retryFetch, uploadWithProgress } from "./retryFetch";
 import { setMyLatestEntryId } from "./clientFingerprint";
+import { validateGuestbookContent } from "./profanityFilter";
 import {
   enqueuePendingUpload,
   getPendingUploads,
@@ -22,6 +23,9 @@ async function requestPresignedUrl(params: {
   contentType: string;
   fileSize: number;
   entryId?: string;
+  guestName?: string;
+  relationTag?: string | null;
+  message?: string | null;
 }): Promise<{ presignedUrl: string; storageKey: string; publicUrl: string }> {
   const res = await retryFetch(
     "/api/presign",
@@ -115,6 +119,15 @@ export async function executeTwoStageUpload(
   },
   callbacks?: StageProgressCallbacks
 ): Promise<{ entry: GuestbookEntry | null; queuedOffline: boolean }> {
+  const profanityError = validateGuestbookContent({
+    guestName: input.guestName,
+    relationTag: input.relationTag,
+    message: input.message,
+  });
+  if (profanityError) {
+    throw new Error(profanityError);
+  }
+
   const supabase = getSupabaseClient();
   if (!supabase) {
     throw new Error(
@@ -140,6 +153,9 @@ export async function executeTwoStageUpload(
       stage: "thumb",
       contentType: input.thumbType || "image/webp",
       fileSize: input.thumbBlob.size,
+      guestName: input.guestName,
+      relationTag: input.relationTag,
+      message: input.message,
     });
 
     callbacks?.onStatusText?.("กำลังอัปโหลดภาพ...");

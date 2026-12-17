@@ -24,6 +24,7 @@ import {
   recordUploadTimestamp,
   setMyLatestEntryId,
 } from "@/lib/clientFingerprint";
+import { validateGuestbookContent } from "@/lib/profanityFilter";
 import { executeTwoStageUpload } from "@/lib/uploadPipeline";
 import {
   GuestbookEntry,
@@ -157,6 +158,21 @@ export function PhotoUploader() {
       return;
     }
 
+    const finalRelationTag =
+      relationTag === "Other" && customRelationTag.trim()
+        ? customRelationTag.trim().slice(0, MAX_RELATION_TAG_LENGTH)
+        : relationTag;
+
+    const profanityError = validateGuestbookContent({
+      guestName: guestName.trim(),
+      relationTag: finalRelationTag,
+      message: normalizedMessage,
+    });
+    if (profanityError) {
+      setErrorMsg(profanityError);
+      return;
+    }
+
     const remaining = getRemainingCooldownSeconds();
     if (remaining > 0) {
       setErrorMsg(`กรุณารอสักครู่ (${remaining} วินาที) ก่อนอัปโหลดรูปถัดไป`);
@@ -168,11 +184,6 @@ export function PhotoUploader() {
     setStage2Progress(0);
     setStage2Done(false);
     setStatusText("กำลังเตรียมอัปโหลด...");
-
-    const finalRelationTag =
-      relationTag === "Other" && customRelationTag.trim()
-        ? customRelationTag.trim().slice(0, MAX_RELATION_TAG_LENGTH)
-        : relationTag;
 
     try {
       const result = await executeTwoStageUpload(
