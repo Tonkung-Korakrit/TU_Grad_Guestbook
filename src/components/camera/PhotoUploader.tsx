@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Camera,
@@ -12,8 +12,13 @@ import {
   WifiOff,
   RotateCcw,
   SearchSparkles,
+  Plus,
+  Trash2,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import { FullscreenImageModal } from "@/components/ui/ZoomableImageViewer";
+import { RelationDropdown } from "@/components/ui/RelationDropdown";
 import {
   LimitedInput,
   LimitedTextarea,
@@ -26,12 +31,17 @@ import {
 import {
   getClientFingerprint,
   getRemainingCooldownSeconds,
+  getSavedGuestName,
   recordUploadTimestamp,
   setMyLatestEntryId,
   setSavedGuestName,
 } from "@/lib/clientFingerprint";
 import { validateGuestbookContent } from "@/lib/profanityFilter";
 import { executeTwoStageUpload } from "@/lib/uploadPipeline";
+import {
+  consumePendingPickedFiles,
+  MAX_BATCH_PHOTOS,
+} from "@/lib/pendingFileStore";
 import {
   GuestbookEntry,
   MAX_GUEST_NAME_LENGTH,
@@ -41,18 +51,31 @@ import {
 } from "@/types/database";
 import { CongratsPopupTemplate } from "./CongratsPopupTemplate";
 
+interface QueuedPhotoItem {
+  id: string;
+  rawFile: File;
+  previewUrl: string;
+  processed: DualProcessedImages | null;
+  compressing: boolean;
+  savedLocally: boolean;
+  error?: string;
+}
+
 export function PhotoUploader() {
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const uploadSeqRef = useRef(0);
+  const photosRef = useRef<QueuedPhotoItem[]>([]);
+  const carouselSwipeStartRef = useRef<{ x: number; y: number } | null>(null);
 
-  const [rawFile, setRawFile] = useState<File | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string>("");
-  const [processed, setProcessed] = useState<DualProcessedImages | null>(null);
-  const [compressing, setCompressing] = useState(false);
-  const [savedLocally, setSavedLocally] = useState(false);
+  const [photos, setPhotos] = useState<QueuedPhotoItem[]>([]);
+  const [activeIndex, setActiveIndex] = useState(0);
 
   const [guestName, setGuestName] = useState("");
+  const [nameHydrated, setNameHydrated] = useState(false);
+  const [relationOptions, setRelationOptions] = useState<string[]>([
+    ...RELATION_TAGS,
+  ]);
   const [relationTag, setRelationTag] = useState<string>(RELATION_TAGS[0]);
   const [customRelationTag, setCustomRelationTag] = useState("");
   const [message, setMessage] = useState("");
@@ -68,13 +91,131 @@ export function PhotoUploader() {
   const [publishedEntry, setPublishedEntry] = useState<GuestbookEntry | null>(
     null
   );
+  const [publishedPreviewUrl, setPublishedPreviewUrl] = useState("");
+  const [publishedOriginalBlob, setPublishedOriginalBlob] =
+    useState<Blob | null>(null);
   const [queuedOfflineNotice, setQueuedOfflineNotice] = useState(false);
   const [showFullPreview, setShowFullPreview] = useState(false);
 
   useEffect(() => {
+    photosRef.current = photos;
+  }, [photos]);
+
+  useEffect(() => {
+    return () => {
+      for (const item of photosRef.current) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+    };
+  }, []);
+
+  const appendAndProcessFiles = useCallback(async (incomingFiles: File[]) => {
+    if (incomingFiles.length === 0) return;
+
+    setErrorMsg(null);
+    setQueuedOfflineNotice(false);
+
+    const remainingSlots = Math.max(
+      0,
+      MAX_BATCH_PHOTOS - photosRef.current.length
+    );
+    if (remainingSlots === 0) {
+      setErrorMsg(`เลือกได้สูงสุด ${MAX_BATCH_PHOTOS} รูปต่อครั้ง`);
+      return;
+    }
+
+    const accepted = incomingFiles.slice(0, remainingSlots);
+    if (incomingFiles.length > remainingSlots) {
+      setErrorMsg(
+        `รับเพิ่มได้สูงสุด ${MAX_BATCH_PHOTOS} รูปต่อครั้ง (ตัดส่วนเกินออกแล้ว)`
+      );
+    }
+
+    const newItems: QueuedPhotoItem[] = accepted.map((file, i) => ({
+      id: `photo-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+      rawFile: file,
+      previewUrl: URL.createObjectURL(file),
+      processed: null,
+      compressing: true,
+      savedLocally: false,
+    }));
+
+    const firstNewIdx = photosRef.current.length;
+    setPhotos((prev) => [...prev, ...newItems]);
+    setActiveIndex(firstNewIdx);
+
+    // Compress sequentially to avoid memory spikes on mobile browsers
+    for (const item of newItems) {
+      try {
+        const dual = await processDualImage(item.rawFile);
+        setPhotos((prev) =>
+          prev.map((p) =>
+            p.id === item.id ? { ...p, processed: dual, compressing: false } : p
+          )
+        );
+      } catch (err) {
+        console.error("[PhotoUploader] compression error:", err);
+        setPhotos((prev) =>
+          prev.map((p) =>
+            p.id === item.id
+              ? {
+                  ...p,
+                  compressing: false,
+                  error: "ไม่สามารถประมวลผลรูปนี้ได้",
+                }
+              : p
+          )
+        );
+      }
+    }
+  }, []);
+
+  useEffect(() => {
     const initTimer = setTimeout(() => {
       setCooldownSec(getRemainingCooldownSeconds());
+      const saved = getSavedGuestName();
+      if (saved) {
+        setGuestName((cur) => cur || saved);
+        setNameHydrated(true);
+      }
+      try {
+        const cached = localStorage.getItem("grad_guestbook_relation_tags_v1");
+        if (cached) {
+          const parsed = JSON.parse(cached) as string[];
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setRelationOptions(parsed);
+          }
+        }
+      } catch {
+        // ignore
+      }
+
+      const picked = consumePendingPickedFiles();
+      if (picked.length > 0) {
+        void appendAndProcessFiles(picked);
+      }
     }, 0);
+
+    fetch("/api/relation-tags")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { tags?: string[] } | null) => {
+        if (data?.tags && data.tags.length > 0) {
+          setRelationOptions(data.tags);
+          setRelationTag((cur) =>
+            data.tags!.includes(cur) ? cur : data.tags![0]
+          );
+          try {
+            localStorage.setItem(
+              "grad_guestbook_relation_tags_v1",
+              JSON.stringify(data.tags)
+            );
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .catch(() => null);
+
     const timer = setInterval(() => {
       setCooldownSec(getRemainingCooldownSeconds());
     }, 1000);
@@ -82,63 +223,74 @@ export function PhotoUploader() {
       clearTimeout(initTimer);
       clearInterval(timer);
     };
-  }, []);
+  }, [appendAndProcessFiles]);
 
-  useEffect(() => {
-    return () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-    };
-  }, [previewUrl]);
-
-  const handleFileSelected = async (
+  const handleFilesSelected = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    await appendAndProcessFiles(files);
+  };
 
-    setErrorMsg(null);
-    setSavedLocally(false);
+  const handleRemovePhoto = (id: string) => {
     setQueuedOfflineNotice(false);
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPhotos((prev) => {
+      const target = prev.find((p) => p.id === id);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      const next = prev.filter((p) => p.id !== id);
+      setActiveIndex((cur) => Math.min(cur, Math.max(0, next.length - 1)));
+      return next;
+    });
+  };
 
-    const objUrl = URL.createObjectURL(file);
-    setPreviewUrl(objUrl);
-    setRawFile(file);
-    setProcessed(null);
-    setCompressing(true);
+  const handleCarouselTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return;
+    carouselSwipeStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+    };
+  };
 
-    try {
-      const dual = await processDualImage(file);
-      setProcessed(dual);
-    } catch (err) {
-      console.error("[PhotoUploader] compression error:", err);
-      setErrorMsg("ไม่สามารถประมวลผลรูปภาพได้ กรุณาลองใหม่อีกครั้ง");
-    } finally {
-      setCompressing(false);
-      e.target.value = "";
+  const handleCarouselTouchEnd = (e: React.TouchEvent) => {
+    if (!carouselSwipeStartRef.current || photos.length <= 1) return;
+    const touch = e.changedTouches[0];
+    const dx = touch.clientX - carouselSwipeStartRef.current.x;
+    const dy = touch.clientY - carouselSwipeStartRef.current.y;
+    carouselSwipeStartRef.current = null;
+
+    if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      setActiveIndex((cur) =>
+        dx < 0
+          ? (cur + 1) % photos.length
+          : (cur - 1 + photos.length) % photos.length
+      );
     }
   };
 
-  const handleSaveOriginalLocally = () => {
-    if (!rawFile || !previewUrl) return;
+  const handleSaveOriginalLocally = (item: QueuedPhotoItem) => {
     const link = document.createElement("a");
-    link.href = previewUrl;
-    const ext = rawFile.name.split(".").pop() || "jpg";
+    link.href = item.previewUrl;
+    const ext = item.rawFile.name.split(".").pop() || "jpg";
     link.download = `grad-congrats-${Date.now()}.${ext}`;
     document.body.appendChild(link);
     link.click();
     link.remove();
-    setSavedLocally(true);
+    setPhotos((prev) =>
+      prev.map((p) => (p.id === item.id ? { ...p, savedLocally: true } : p))
+    );
   };
 
   const resetForm = () => {
     uploadSeqRef.current += 1;
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    setRawFile(null);
-    setPreviewUrl("");
-    setProcessed(null);
-    setSavedLocally(false);
+    for (const item of photosRef.current) {
+      URL.revokeObjectURL(item.previewUrl);
+    }
+    setPhotos([]);
+    setActiveIndex(0);
     setPublishedEntry(null);
+    setPublishedPreviewUrl("");
+    setPublishedOriginalBlob(null);
     setQueuedOfflineNotice(false);
     setStage1Progress(0);
     setStage2Progress(0);
@@ -151,8 +303,14 @@ export function PhotoUploader() {
     e.preventDefault();
     setErrorMsg(null);
 
-    if (!processed) {
+    const readyPhotos = photos.filter((p) => p.processed);
+    if (readyPhotos.length === 0) {
       setErrorMsg("กรุณาถ่ายรูปหรือเลือกรูปภาพก่อนอัปโหลด");
+      return;
+    }
+
+    if (photos.some((p) => p.compressing)) {
+      setErrorMsg("กรุณารอให้ระบบย่อภาพครบทุกรูปสักครู่");
       return;
     }
 
@@ -191,40 +349,61 @@ export function PhotoUploader() {
     }
 
     const currentUploadSeq = ++uploadSeqRef.current;
+    const fp = getClientFingerprint();
+    const safeGuestName = guestName.trim().slice(0, MAX_GUEST_NAME_LENGTH);
+    setSavedGuestName(safeGuestName);
+
+    const first = readyPhotos[0];
+    const extras = readyPhotos.slice(1);
 
     setUploading(true);
     setStage1Progress(5);
     setStage2Progress(0);
     setStage2Done(false);
-    setStatusText("กำลังเตรียมอัปโหลด...");
+    setStatusText(
+      extras.length > 0
+        ? `กำลังส่งอัลบั้ม (${readyPhotos.length} รูป)...`
+        : "กำลังเตรียมอัปโหลด..."
+    );
 
     try {
       const result = await executeTwoStageUpload(
         {
-          guestName: guestName.trim().slice(0, MAX_GUEST_NAME_LENGTH),
+          guestName: safeGuestName,
           relationTag: finalRelationTag,
           message: normalizedMessage || null,
-          thumbBlob: processed.thumbnail,
-          thumbType: processed.thumbnail.type || "image/webp",
-          originalBlob: processed.original,
-          originalType: processed.original.type || "image/jpeg",
-          clientFingerprint: getClientFingerprint(),
+          thumbBlob: first.processed!.thumbnail,
+          thumbType: first.processed!.thumbnail.type || "image/webp",
+          originalBlob: first.processed!.original,
+          originalType: first.processed!.original.type || "image/jpeg",
+          extraPhotos: extras.map((extra) => ({
+            thumbBlob: extra.processed!.thumbnail,
+            thumbType: extra.processed!.thumbnail.type || "image/webp",
+            originalBlob: extra.processed!.original,
+            originalType: extra.processed!.original.type || "image/jpeg",
+          })),
+          clientFingerprint: fp,
         },
         {
           onStage1Progress: (pct) => {
-            if (uploadSeqRef.current === currentUploadSeq) setStage1Progress(pct);
+            if (uploadSeqRef.current === currentUploadSeq) {
+              setStage1Progress(pct);
+            }
           },
           onStage1Complete: (entry) => {
             recordUploadTimestamp();
             setMyLatestEntryId(entry.id);
-            setSavedGuestName(entry.guest_name);
             setCooldownSec(10);
             if (uploadSeqRef.current === currentUploadSeq) {
+              setPublishedPreviewUrl(first.previewUrl);
+              setPublishedOriginalBlob(first.processed!.original);
               setPublishedEntry(entry);
             }
           },
           onStage2Progress: (pct) => {
-            if (uploadSeqRef.current === currentUploadSeq) setStage2Progress(pct);
+            if (uploadSeqRef.current === currentUploadSeq) {
+              setStage2Progress(pct);
+            }
           },
           onStage2Complete: (originalUrl) => {
             if (uploadSeqRef.current !== currentUploadSeq) return;
@@ -255,123 +434,255 @@ export function PhotoUploader() {
     }
   };
 
+  const safeActiveIdx = Math.min(activeIndex, Math.max(0, photos.length - 1));
+  const activePhoto = photos[safeActiveIdx] || null;
+  const anyCompressing = photos.some((p) => p.compressing);
+  const readyCount = photos.filter((p) => p.processed).length;
+
   return (
-    <div className="w-full max-w-md mx-auto flex-1 min-h-0 flex flex-col px-4 py-3 overflow-x-hidden">
+    <div className="w-full max-w-md mx-auto flex-1 flex flex-col px-4 py-3 sm:py-4 overflow-x-hidden">
       <input
         ref={cameraInputRef}
         type="file"
         accept="image/*"
         capture="environment"
-        onChange={handleFileSelected}
+        onChange={handleFilesSelected}
         className="hidden"
       />
       <input
         ref={galleryInputRef}
         type="file"
         accept="image/*"
-        onChange={handleFileSelected}
+        multiple
+        onChange={handleFilesSelected}
         className="hidden"
       />
 
-      {!rawFile ? (
-        /* Centered Inviting Capture Modal */
+      {photos.length === 0 ? (
+        /* Centered Inviting Capture Modal (when visiting /upload directly) */
         <div className="flex-1 flex items-center justify-center overflow-y-auto overflow-x-hidden py-2">
           <div className="relative w-full max-w-full">
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 rounded-3xl bg-emerald-500/10 blur-xl"
+              className="pointer-events-none absolute -inset-4 rounded-3xl bg-[radial-gradient(ellipse_at_center,rgba(16,185,129,0.16)_0%,transparent_72%)] blur-2xl"
             />
 
-          <div className="relative rounded-3xl border border-white/10 bg-[#0d131f]/95 backdrop-blur-md p-6 sm:p-8 text-center shadow-[0_24px_70px_rgba(0,0,0,0.9)] space-y-6">
-            {/* Floating Borderless Camera Button */}
-            <button
-              type="button"
-              onClick={() => cameraInputRef.current?.click()}
-              aria-label="เปิดกล้องถ่ายรูป"
-              className="group mx-auto w-24 h-24 rounded-full bg-gradient-to-br from-emerald-400 to-teal-500 hover:from-emerald-300 hover:to-teal-400 hover:-translate-y-1 active:scale-95 flex items-center justify-center text-slate-950 shadow-[0_18px_42px_rgba(0,0,0,0.85),0_8px_28px_rgba(16,185,129,0.45)] transition"
-            >
-              <Camera className="w-10 h-10 group-hover:scale-110 transition-transform" />
-            </button>
-
-            <div className="space-y-2">
-              <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 px-3 py-1 text-[11px] text-emerald-300 font-medium">
-                {/* <Sparkles className="w-3 h-3" /> */}
-                <span>เก็บภาพความทรงจำวันรับปริญญา</span>
-              </div>
-              <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-                มาถ่ายรูปร่วมยินดีกันเต๊อะ !!!
-              </h1>
-              <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-                แตะปุ่มด้านล่างเพื่อเปิดกล้องถ่ายรูป หรือเลือกรูปจากอัลบั้ม
-                <br />
-                ส่งไวแม้เน็ตช้า พร้อมเซฟต้นฉบับเก็บลงเครื่องได้ทันที
-              </p>
-            </div>
-
-            <div className="space-y-2.5 pt-1">
+            <div className="relative rounded-3xl ring-1 ring-white/10 border-t border-white/20 bg-[#0d1422]/95 backdrop-blur-md p-6 sm:p-8 text-center shadow-[0_24px_70px_rgba(0,0,0,0.9)] space-y-6">
               <button
                 type="button"
                 onClick={() => cameraInputRef.current?.click()}
-                className="w-full flex items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 active:scale-[0.98] text-slate-950 font-bold py-4 px-5 text-base shadow-lg shadow-emerald-500/25 transition"
+                aria-label="เปิดกล้องถ่ายรูป"
+                className="group mx-auto w-24 h-24 rounded-full bg-gradient-to-br from-emerald-400 to-teal-500 hover:from-emerald-300 hover:to-teal-400 hover:-translate-y-1 active:scale-95 flex items-center justify-center text-slate-950 shadow-[0_18px_42px_rgba(0,0,0,0.85),0_8px_28px_rgba(16,185,129,0.45)] transition"
               >
-                <Camera className="w-5 h-5" />
-                เปิดกล้องถ่ายรูป
+                <Camera className="w-10 h-10 group-hover:scale-110 transition-transform" />
               </button>
 
-              <button
-                type="button"
-                onClick={() => galleryInputRef.current?.click()}
-                className="w-full flex items-center justify-center gap-2 rounded-2xl border border-white/10 hover:border-white/25 bg-white/[0.03] hover:bg-white/[0.06] active:scale-[0.98] text-slate-200 font-medium py-3.5 px-5 text-sm transition"
-              >
-                <ImagePlus className="w-4 h-4 text-cyan-300" />
-                เลือกจากอัลบั้มรูป
-              </button>
+              <div className="space-y-2">
+                <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 px-3 py-1 text-[11px] text-emerald-300 font-medium">
+                  <span>เก็บภาพความทรงจำวันรับปริญญา</span>
+                </div>
+                <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                  มาถ่ายรูปร่วมยินดีกันเตอะ !!!
+                </h1>
+                <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+                  ถ่ายรูปสดหรือเลือกหลายรูปจากอัลบั้ม (สูงสุด {MAX_BATCH_PHOTOS} รูป)
+                  <br />
+                  ส่งไวแม้เน็ตช้า พร้อมต่อคิวซิงค์อัตโนมัติ
+                </p>
+              </div>
+
+              <div className="space-y-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => cameraInputRef.current?.click()}
+                  className="w-full flex items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 active:scale-[0.98] text-slate-950 font-bold py-4 px-5 text-base shadow-lg shadow-emerald-500/25 transition"
+                >
+                  <Camera className="w-5 h-5" />
+                  เปิดกล้องถ่ายรูป
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => galleryInputRef.current?.click()}
+                  className="w-full flex items-center justify-center gap-2 rounded-2xl border border-white/10 hover:border-white/25 bg-white/[0.03] hover:bg-white/[0.06] active:scale-[0.98] text-slate-200 font-medium py-3.5 px-5 text-sm transition"
+                >
+                  <ImagePlus className="w-4 h-4 text-cyan-300" />
+                  เลือกจากอัลบั้ม (สูงสุด {MAX_BATCH_PHOTOS} รูป)
+                </button>
+              </div>
             </div>
           </div>
         </div>
-        </div>
       ) : (
-        /* Fixed Photo Preview + Independently Scrollable Details Box */
+        /* Photo Preview + Details Form */
         <form
           onSubmit={handleSubmit}
-          className="flex-1 min-h-0 flex flex-col gap-3"
+          className="flex-1 flex flex-col gap-4 pb-6"
         >
-          {/* Fixed Photo Preview Card (never scrolls away) */}
-          <div className="shrink-0 rounded-3xl border border-white/10 bg-[#0d131f] shadow-[0_20px_50px_rgba(0,0,0,0.85)] overflow-hidden">
-            <div className="relative bg-[#05070c] h-[28dvh] min-h-[180px] max-h-[260px] flex items-center justify-center overflow-hidden">
+          {/* Swipeable Story Carousel Preview Card (single clean box, floating corner pills) */}
+          {activePhoto && (
+            <div
+              onTouchStart={handleCarouselTouchStart}
+              onTouchEnd={handleCarouselTouchEnd}
+              className="group/carousel shrink-0 relative rounded-2xl sm:rounded-3xl ring-1 ring-white/10 border-t border-white/20 bg-[#05070c] shadow-[0_8px_22px_rgba(0,0,0,0.45)] overflow-hidden h-[26dvh] min-h-[180px] max-h-[250px] flex items-center justify-center select-none"
+            >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
-                src={previewUrl}
-                alt="ภาพตัวอย่าง"
+                src={activePhoto.previewUrl}
+                alt={`ภาพที่ ${safeActiveIdx + 1}`}
                 onClick={() => setShowFullPreview(true)}
                 className="w-full h-full object-contain cursor-zoom-in"
               />
 
-              {/* Top-left Compression Status Pill */}
-              <div className="absolute top-3 left-3 z-10">
-                {compressing ? (
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-black/70 backdrop-blur-md border border-white/10 px-3 py-1 text-[11px] text-slate-200">
+              {/* Subtle bottom gradient only for pill legibility */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/55 to-transparent"
+              />
+
+              {/* Top-left Compression & Index Pill */}
+              <div className="absolute top-2.5 left-2.5 z-10">
+                {activePhoto.compressing ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-black/65 backdrop-blur-md ring-1 ring-white/15 px-2.5 py-1 text-[11px] text-slate-200">
                     <Loader2 className="w-3 h-3 animate-spin text-emerald-400" />
-                    กำลังย่อภาพ...
+                    กำลังย่อ{photos.length > 1 ? ` ${safeActiveIdx + 1}/${photos.length}` : "..."}
                   </span>
-                ) : processed ? (
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-black/70 backdrop-blur-md border border-emerald-500/30 px-3 py-1 text-[11px] text-emerald-300">
+                ) : activePhoto.processed ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-black/65 backdrop-blur-md ring-1 ring-emerald-500/35 px-2.5 py-1 text-[11px] text-emerald-300">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                    พร้อมส่ง ({formatBytes(processed.thumbSize)})
+                    {photos.length > 1
+                      ? `${safeActiveIdx + 1}/${photos.length} · `
+                      : "พร้อมส่ง · "}
+                    {formatBytes(activePhoto.processed.thumbSize)}
+                  </span>
+                ) : activePhoto.error ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-950/85 ring-1 ring-rose-500/40 px-2.5 py-1 text-[11px] text-rose-200">
+                    {activePhoto.error}
                   </span>
                 ) : null}
               </div>
 
-              {/* Top-right Change Photo Pill */}
+              {/* Top-right Floating Actions (+ Add / Camera / Delete or Retake) */}
+              <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1.5">
+                {photos.length < MAX_BATCH_PHOTOS && !uploading && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => galleryInputRef.current?.click()}
+                      title="เพิ่มรูปจากอัลบั้ม"
+                      className="inline-flex items-center gap-1 rounded-full bg-black/65 hover:bg-black/90 backdrop-blur-md ring-1 ring-white/15 text-slate-100 hover:text-emerald-300 px-2.5 py-1.5 text-[11px] font-medium transition"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>เพิ่ม</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => cameraInputRef.current?.click()}
+                      aria-label="ถ่ายรูปเพิ่ม"
+                      title="ถ่ายรูปเพิ่ม"
+                      className="p-1.5 rounded-full bg-black/65 hover:bg-black/90 backdrop-blur-md ring-1 ring-white/15 text-emerald-400 transition"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
+
+                {photos.length > 1 ? (
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => handleRemovePhoto(activePhoto.id)}
+                    aria-label="ลบรูปนี้"
+                    title="ลบรูปนี้"
+                    className="p-1.5 rounded-full bg-black/65 hover:bg-rose-500/90 backdrop-blur-md ring-1 ring-white/15 text-slate-200 hover:text-white transition disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={resetForm}
+                    disabled={uploading}
+                    className="inline-flex items-center gap-1 rounded-full bg-black/65 hover:bg-black/90 backdrop-blur-md ring-1 ring-white/15 text-white text-[11px] px-2.5 py-1.5 transition disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>เปลี่ยนรูป</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Left / Right Prev-Next Arrows for multi-photo */}
+              {photos.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActiveIndex(
+                        (safeActiveIdx - 1 + photos.length) % photos.length
+                      );
+                    }}
+                    aria-label="รูปก่อนหน้า"
+                    className="absolute left-2 top-1/2 -translate-y-1/2 z-10 w-8 h-8 rounded-full bg-black/55 hover:bg-black/85 backdrop-blur-md ring-1 ring-white/15 text-white flex items-center justify-center sm:opacity-0 sm:group-hover/carousel:opacity-100 transition"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActiveIndex((safeActiveIdx + 1) % photos.length);
+                    }}
+                    aria-label="รูปถัดไป"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 z-10 w-8 h-8 rounded-full bg-black/55 hover:bg-black/85 backdrop-blur-md ring-1 ring-white/15 text-white flex items-center justify-center sm:opacity-0 sm:group-hover/carousel:opacity-100 transition"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+
+              {/* Bottom-left Compact Save Original Pill */}
               <button
                 type="button"
-                onClick={resetForm}
-                disabled={uploading}
-                className="absolute top-3 right-3 z-10 inline-flex items-center gap-1.5 rounded-full bg-black/70 hover:bg-black/90 backdrop-blur-md border border-white/15 text-white text-xs px-3 py-1.5 transition disabled:opacity-50"
+                onClick={() => handleSaveOriginalLocally(activePhoto)}
+                title={`บันทึกรูปต้นฉบับ (${formatBytes(activePhoto.rawFile.size)})`}
+                className={`absolute bottom-2.5 left-2.5 z-10 inline-flex items-center gap-1.5 rounded-full backdrop-blur-md px-2.5 py-1.5 text-[11px] font-medium transition ${
+                  activePhoto.savedLocally
+                    ? "bg-emerald-500/25 ring-1 ring-emerald-400/60 text-emerald-200"
+                    : "bg-black/65 hover:bg-black/90 ring-1 ring-white/15 text-slate-200"
+                }`}
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                ถ่ายใหม่
+                {activePhoto.savedLocally ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-300" />
+                    <span>เซฟแล้ว</span>
+                  </>
+                ) : (
+                  <>
+                    <ImageDown className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>เซฟต้นฉบับ</span>
+                  </>
+                )}
               </button>
+
+              {/* Bottom-center Pagination Dots */}
+              {photos.length > 1 && (
+                <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 rounded-full bg-black/55 backdrop-blur-md ring-1 ring-white/10 px-2 py-1 flex items-center gap-1.5">
+                  {photos.map((item, idx) => (
+                    <button
+                      key={`dot-${item.id}`}
+                      type="button"
+                      onClick={() => setActiveIndex(idx)}
+                      aria-label={`ดูรูปที่ ${idx + 1}`}
+                      className={`h-1.5 rounded-full transition-all ${
+                        idx === safeActiveIdx
+                          ? "w-4 bg-emerald-400"
+                          : "w-1.5 bg-white/45 hover:bg-white/75"
+                      }`}
+                    />
+                  ))}
+                </div>
+              )}
 
               {/* Bottom-right Fullscreen 100% Preview Button */}
               <button
@@ -379,40 +690,15 @@ export function PhotoUploader() {
                 onClick={() => setShowFullPreview(true)}
                 aria-label="ดูภาพเต็มขนาด"
                 title="ดูภาพเต็มขนาด 100%"
-                className="absolute bottom-3 right-3 z-10 p-2 rounded-full bg-black/65 hover:bg-black/90 backdrop-blur-md border border-white/15 text-white/90 transition"
+                className="absolute bottom-2.5 right-2.5 z-10 p-2 rounded-full bg-black/65 hover:bg-black/90 backdrop-blur-md ring-1 ring-white/15 text-white/90 transition"
               >
                 <SearchSparkles className="w-3.5 h-3.5" />
               </button>
             </div>
+          )}
 
-            {/* Instant Save to Device Bar */}
-            <div className="p-2.5 bg-[#090d16]/90 border-t border-white/10">
-              <button
-                type="button"
-                onClick={handleSaveOriginalLocally}
-                className={`w-full flex items-center justify-center gap-2 rounded-xl py-2 px-3 text-xs font-semibold transition ${
-                  savedLocally
-                    ? "bg-emerald-500/15 border border-emerald-500/40 text-emerald-300"
-                    : "bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200"
-                }`}
-              >
-                {savedLocally ? (
-                  <>
-                    <Check className="w-4 h-4 text-emerald-400" />
-                    บันทึกรูปต้นฉบับลงเครื่องแล้ว
-                  </>
-                ) : (
-                  <>
-                    <ImageDown className="w-4 h-4 text-emerald-400" />
-                    บันทึกรูปต้นฉบับลงเครื่อง ({formatBytes(rawFile.size)})
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-
-          {/* Scrollable Form Details Box Only */}
-          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain space-y-4 rounded-3xl border border-white/10 bg-[#0d131f] p-4 sm:p-5 shadow-xl">
+          {/* Form Details Box */}
+          <div className="relative z-10 space-y-4 rounded-2xl sm:rounded-3xl ring-1 ring-white/10 border-t border-white/15 bg-[#0d1422] p-4 sm:p-5 shadow-[0_12px_32px_rgba(0,0,0,0.55)]">
             <div>
               <div className="flex items-center justify-between mb-1.5">
                 <label className="text-xs font-semibold text-slate-200">
@@ -429,39 +715,27 @@ export function PhotoUploader() {
                 </span>
               </div>
               <LimitedInput
+                key={nameHydrated ? "hydrated" : "init"}
                 type="text"
                 required
                 maxLength={MAX_GUEST_NAME_LENGTH}
                 defaultValue={guestName}
                 onValueChange={setGuestName}
                 placeholder="เช่น ต้นคุง CSTU ..."
-                className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition"
+                className="w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-200 mb-2">
+              <label className="block text-xs font-semibold text-slate-200 mb-1.5">
                 ความสัมพันธ์
               </label>
-              <div className="flex flex-wrap gap-1.5">
-                {RELATION_TAGS.map((tag) => {
-                  const active = relationTag === tag;
-                  return (
-                    <button
-                      key={tag}
-                      type="button"
-                      onClick={() => setRelationTag(tag)}
-                      className={`px-3 py-1.5 rounded-full text-xs font-medium border transition ${
-                        active
-                          ? "bg-emerald-500/20 border-emerald-400/70 text-emerald-300 shadow-sm shadow-emerald-500/20"
-                          : "bg-[#090d16] border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200"
-                      }`}
-                    >
-                      {tag}
-                    </button>
-                  );
-                })}
-              </div>
+              <RelationDropdown
+                options={relationOptions}
+                value={relationTag}
+                onChange={setRelationTag}
+                disabled={uploading}
+              />
               {relationTag === "Other" && (
                 <LimitedInput
                   type="text"
@@ -469,7 +743,7 @@ export function PhotoUploader() {
                   defaultValue={customRelationTag}
                   onValueChange={setCustomRelationTag}
                   placeholder="ระบุความสัมพันธ์เพิ่มเติม (ไม่บังคับ)"
-                  className="mt-2.5 w-full rounded-xl border border-slate-800 bg-[#090d16] px-3.5 py-2 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 transition"
+                  className="mt-2.5 w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition"
                 />
               )}
             </div>
@@ -495,7 +769,7 @@ export function PhotoUploader() {
                 defaultValue={message}
                 onValueChange={setMessage}
                 placeholder="เขียนคำอวยพรสั้นๆ ให้บัณฑิต..."
-                className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition resize-none"
+                className="w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition resize-none"
               />
             </div>
 
@@ -511,7 +785,9 @@ export function PhotoUploader() {
                 <div className="flex items-start gap-2.5 text-amber-200 text-xs">
                   <WifiOff className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
                   <div className="space-y-1">
-                    <p className="font-semibold">บันทึกเข้าคิวออฟไลน์เรียบร้อย</p>
+                    <p className="font-semibold">
+                      บันทึกเข้าคิวออฟไลน์เรียบร้อย ({readyCount} รูป)
+                    </p>
                     <p className="text-amber-200/80">
                       ระบบจะอัปโหลดขึ้นบอร์ดให้อัตโนมัติทันทีที่มีสัญญาณ
                     </p>
@@ -553,30 +829,37 @@ export function PhotoUploader() {
             )}
           </div>
 
-          <button
-            type="submit"
-            disabled={uploading || compressing || !processed || cooldownSec > 0}
-            className="shrink-0 w-full flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98] text-slate-950 font-bold py-3.5 px-5 text-sm sm:text-base shadow-lg shadow-emerald-500/25 transition"
-          >
-            {uploading ? (
-              <>
-                <Loader2 className="w-5 h-5 animate-spin" />
-                กำลังอัปโหลด...
-              </>
-            ) : cooldownSec > 0 ? (
-              <span>รอ {cooldownSec} วินาที</span>
-            ) : (
-              <>
-                ส่งคำอวยพร
-              </>
-            )}
-          </button>
+          {!queuedOfflineNotice && (
+            <button
+              type="submit"
+              disabled={
+                uploading ||
+                anyCompressing ||
+                readyCount === 0 ||
+                cooldownSec > 0
+              }
+              className="shrink-0 w-full flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98] text-slate-950 font-bold py-3.5 px-5 text-sm sm:text-base shadow-lg shadow-emerald-500/25 transition"
+            >
+              {uploading ? (
+                <>
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                  กำลังอัปโหลด...
+                </>
+              ) : cooldownSec > 0 ? (
+                <span>รอ {cooldownSec} วินาที</span>
+              ) : readyCount > 1 ? (
+                <span>ส่งคำอวยพร ({readyCount} รูป)</span>
+              ) : (
+                <span>ส่งคำอวยพร</span>
+              )}
+            </button>
+          )}
         </form>
       )}
 
-      {showFullPreview && previewUrl && (
+      {showFullPreview && activePhoto && (
         <FullscreenImageModal
-          src={previewUrl}
+          src={activePhoto.previewUrl}
           alt="ภาพตัวอย่างขนาดเต็ม"
           title="ดูภาพก่อนอัปโหลด (100%)"
           onClose={() => setShowFullPreview(false)}
@@ -586,8 +869,8 @@ export function PhotoUploader() {
       {publishedEntry && (
         <CongratsPopupTemplate
           entry={publishedEntry}
-          localPreviewUrl={previewUrl}
-          originalFile={processed?.original}
+          localPreviewUrl={publishedPreviewUrl}
+          originalFile={publishedOriginalBlob}
           stage2Progress={stage2Progress}
           stage2Done={stage2Done}
           onTakeAnother={resetForm}

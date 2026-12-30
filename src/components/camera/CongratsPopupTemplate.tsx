@@ -15,6 +15,7 @@ import { triggerDownload } from "@/lib/imageProcessor";
 import { shareGuestbookEntry } from "@/lib/shareHelper";
 import { SafeImage } from "@/components/ui/SafeImage";
 import { formatSmartWrap } from "@/lib/smartWrap";
+import { getEntryMediaItems } from "@/lib/mediaHelpers";
 
 interface CongratsPopupTemplateProps {
   entry: GuestbookEntry;
@@ -34,8 +35,10 @@ export function CongratsPopupTemplate({
   onTakeAnother,
 }: CongratsPopupTemplateProps) {
   const [shareState, setShareState] = useState<"idle" | "copied">("idle");
+  const [downloading, setDownloading] = useState(false);
   const graduateName =
     process.env.NEXT_PUBLIC_GRADUATE_NAME || "CS Graduate";
+  const albumCount = getEntryMediaItems(entry).length;
 
   const handleShare = async () => {
     const result = await shareGuestbookEntry(entry);
@@ -46,13 +49,18 @@ export function CongratsPopupTemplate({
   };
 
   const handleDownload = async () => {
-    const safeName = entry.guest_name.replace(/[^a-zA-Z0-9ก-๙_-]/g, "_");
-    if (originalFile) {
-      await triggerDownload(originalFile, `congrats-${safeName}-HD.jpg`);
-      return;
+    setDownloading(true);
+    try {
+      const safeName = entry.guest_name.replace(/[^a-zA-Z0-9ก-๙_-]/g, "_");
+      if (originalFile) {
+        await triggerDownload(originalFile, `congrats-${safeName}-HD.jpg`);
+        return;
+      }
+      const targetUrl = entry.original_image_url || entry.thumb_image_url;
+      await triggerDownload(targetUrl, `congrats-${safeName}.jpg`);
+    } finally {
+      setDownloading(false);
     }
-    const targetUrl = entry.original_image_url || entry.thumb_image_url;
-    await triggerDownload(targetUrl, `congrats-${safeName}.jpg`);
   };
 
   return (
@@ -61,7 +69,9 @@ export function CongratsPopupTemplate({
         {/* Minimal CS Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800/80 bg-[#090d16]">
           <span className="text-xs font-semibold text-emerald-400">
-            ส่งคำอวยพรสำเร็จ
+            {albumCount > 1
+              ? `ส่งอัลบั้มสำเร็จ (${albumCount} รูป)`
+              : "ส่งคำอวยพรสำเร็จ"}
           </span>
           <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400">
             <Check className="w-3.5 h-3.5" />
@@ -118,10 +128,15 @@ export function CongratsPopupTemplate({
           <div className="grid grid-cols-2 gap-2">
             <button
               onClick={handleDownload}
-              className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-800 hover:border-slate-700 bg-[#090d16] text-slate-200 py-2.5 px-3 text-xs font-medium transition"
+              disabled={downloading}
+              className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-800 hover:border-slate-700 bg-[#090d16] text-slate-200 py-2.5 px-3 text-xs font-medium disabled:opacity-50 transition"
             >
-              <ImageDown className="w-3.5 h-3.5 text-emerald-400" />
-              เซฟรูป
+              {downloading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+              ) : (
+                <ImageDown className="w-3.5 h-3.5 text-emerald-400" />
+              )}
+              {downloading ? "กำลังเซฟ..." : "เซฟรูป"}
             </button>
 
             <button
