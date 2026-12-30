@@ -92,6 +92,8 @@
 | `src/lib/zipBuilder.ts` | `buildZipBlob()` (สร้างไฟล์ `.zip` แบบ STORE พร้อม UTF-8 filenames สำหรับ Export ใน `/admin`) |
 | `src/lib/avatarSeed.ts` | `hashAvatarSeed()`, `resolveEntryAuthorAvatarSeed()` (แฮช `client_fingerprint` เป็น `author_avatar_seed` ฝั่ง Server โดยไม่เปิดเผย Token ดิบ) |
 | `src/lib/pendingFileStore.ts` | `MAX_BATCH_PHOTOS` (5), `setPendingPickedFiles()`, `consumePendingPickedFiles()` (ส่งต่อไฟล์ที่เลือกจากปุ่มกล้องหน้า `/` เข้า `/upload` ในคลิกเดียว รองรับสูงสุด 5 รูป) |
+| `src/lib/guestbookQueries.ts` | `getVisibleGuestbookPage()`, `getSingleVisibleEntry()`, `getActiveRelationTagsList()` (ใช้ร่วมกันระหว่าง SSR `src/app/page.tsx` และ API routes) |
+| `src/lib/relationHelpers.ts` | `isSpecialPinkTag()`, `formatRelationTagDisplay()`, `getRelationBadgeColorClass()` (ตกแต่ง badge พิเศษ `Ivy-chan 💖`) |
 
 ### 2.5 Database & Config
 
