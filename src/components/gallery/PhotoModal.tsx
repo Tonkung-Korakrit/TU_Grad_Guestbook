@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   X,
   Heart,
@@ -12,6 +12,8 @@ import {
   ZoomOut,
   RotateCcw,
   MessageSquareQuote,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import type { GuestbookEntry } from "@/types/database";
 import { shareGuestbookEntry } from "@/lib/shareHelper";
@@ -19,6 +21,7 @@ import { triggerDownload } from "@/lib/imageProcessor";
 import { retryFetch } from "@/lib/retryFetch";
 import { getClientFingerprint } from "@/lib/clientFingerprint";
 import { getPendingUploads } from "@/lib/offlineQueue";
+import { getEntryMediaItems } from "@/lib/mediaHelpers";
 import { ZoomableImageViewport } from "@/components/ui/ZoomableImageViewer";
 import { AnimalAvatar } from "@/components/ui/AnimalAvatar";
 import { FloatingGlassChat } from "./FloatingGlassChat";
@@ -58,8 +61,22 @@ export function PhotoModal({
   const [copied, setCopied] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [scale, setScale] = useState(1);
+  const [mediaIndex, setMediaIndex] = useState(0);
   const [chatOpen, setChatOpen] = useState(false);
   const [replyCount, setReplyCount] = useState<number>(0);
+
+  const mediaItems = getEntryMediaItems(entry);
+  const safeMediaIndex = Math.min(mediaIndex, Math.max(0, mediaItems.length - 1));
+  const activeMedia = mediaItems[safeMediaIndex];
+
+  const goToMedia = useCallback(
+    (nextIdx: number) => {
+      if (mediaItems.length <= 1) return;
+      setScale(1);
+      setMediaIndex((nextIdx + mediaItems.length) % mediaItems.length);
+    },
+    [mediaItems.length]
+  );
 
   useEffect(() => {
     let active = true;
@@ -121,7 +138,16 @@ export function PhotoModal({
     document.documentElement.style.overscrollBehavior = "none";
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        onClose();
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (mediaItems.length > 1) {
+        if (e.key === "ArrowLeft") goToMedia(safeMediaIndex - 1);
+        else if (e.key === "ArrowRight") goToMedia(safeMediaIndex + 1);
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
@@ -129,7 +155,7 @@ export function PhotoModal({
       document.documentElement.style.overscrollBehavior = prevHtmlOverscroll;
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [onClose]);
+  }, [onClose, goToMedia, mediaItems.length, safeMediaIndex]);
 
   const handleShare = async () => {
     const res = await shareGuestbookEntry(entry);
@@ -143,8 +169,10 @@ export function PhotoModal({
     setDownloading(true);
     try {
       const safeName = entry.guest_name.replace(/[^a-zA-Z0-9ก-๙_-]/g, "_");
-      const url = entry.original_image_url || entry.thumb_image_url;
-      await triggerDownload(url, `congrats-${safeName}-HD.jpg`);
+      const url = activeMedia.original_image_url || activeMedia.thumb_image_url;
+      const suffix =
+        mediaItems.length > 1 ? `-p${safeMediaIndex + 1}-HD` : "-HD";
+      await triggerDownload(url, `congrats-${safeName}${suffix}.jpg`);
     } finally {
       setDownloading(false);
     }
@@ -231,15 +259,70 @@ export function PhotoModal({
           </div>
         </div>
 
-        {/* Zoomable HD Image Area + Optional Floating Glass Memory Chat Overlay */}
-        <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden bg-black">
+        {/* Zoomable HD Album Area + Swipe + Transparent PC Arrows + Optional Floating Glass Memory Chat */}
+        <div className="group/modalimg relative flex-1 min-h-0 flex flex-col overflow-hidden bg-black">
           <ZoomableImageViewport
-            src={entry.original_image_url || entry.thumb_image_url}
-            alt={`รูปภาพจาก ${entry.guest_name}`}
+            key={`${entry.id}-${safeMediaIndex}`}
+            src={activeMedia.original_image_url || activeMedia.thumb_image_url}
+            alt={`รูปภาพจาก ${entry.guest_name} (${safeMediaIndex + 1}/${mediaItems.length})`}
             scale={scale}
             onScaleChange={setScale}
             maxHeightClass="max-h-[58dvh]"
+            onSwipeLeft={() => goToMedia(safeMediaIndex + 1)}
+            onSwipeRight={() => goToMedia(safeMediaIndex - 1)}
           />
+
+          {/* Album counter badge & transparent hover arrows (PC only) + pagination dots */}
+          {mediaItems.length > 1 && !chatOpen && (
+            <>
+              <span className="pointer-events-none absolute top-2.5 right-3 z-10 rounded-full bg-black/50 backdrop-blur-md ring-1 ring-white/15 px-2.5 py-0.5 font-mono text-[11px] text-white">
+                {safeMediaIndex + 1}/{mediaItems.length}
+              </span>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  goToMedia(safeMediaIndex - 1);
+                }}
+                aria-label="รูปก่อนหน้าในอัลบั้ม"
+                className="hidden md:flex absolute left-2 top-1/2 -translate-y-1/2 z-10 p-2 text-white/80 hover:text-white opacity-0 group-hover/modalimg:opacity-100 drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)] transition"
+              >
+                <ChevronLeft className="w-7 h-7" />
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  goToMedia(safeMediaIndex + 1);
+                }}
+                aria-label="รูปถัดไปในอัลบั้ม"
+                className="hidden md:flex absolute right-2 top-1/2 -translate-y-1/2 z-10 p-2 text-white/80 hover:text-white opacity-0 group-hover/modalimg:opacity-100 drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)] transition"
+              >
+                <ChevronRight className="w-7 h-7" />
+              </button>
+
+              <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 z-10 rounded-full bg-black/45 backdrop-blur-md px-2 py-1 flex items-center gap-1.5">
+                {mediaItems.map((_, idx) => (
+                  <button
+                    key={`modal-dot-${idx}`}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      goToMedia(idx);
+                    }}
+                    aria-label={`ดูรูปที่ ${idx + 1}`}
+                    className={`h-1.5 rounded-full transition-all ${
+                      idx === safeMediaIndex
+                        ? "w-4 bg-white"
+                        : "w-1.5 bg-white/45 hover:bg-white/75"
+                    }`}
+                  />
+                ))}
+              </div>
+            </>
+          )}
 
           {chatOpen && (
             <FloatingGlassChat

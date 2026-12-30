@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ZoomIn, ZoomOut, RotateCcw, X } from "lucide-react";
+import { ZoomIn, ZoomOut, RotateCcw, X, Loader2 } from "lucide-react";
 import { SafeImage } from "./SafeImage";
 
 const MIN_SCALE = 1;
@@ -13,6 +13,8 @@ interface ZoomableImageViewportProps {
   scale: number;
   onScaleChange: (next: number) => void;
   maxHeightClass?: string;
+  onSwipeLeft?: () => void;
+  onSwipeRight?: () => void;
 }
 
 export function ZoomableImageViewport({
@@ -21,13 +23,17 @@ export function ZoomableImageViewport({
   scale,
   onScaleChange,
   maxHeightClass = "max-h-[54dvh]",
+  onSwipeLeft,
+  onSwipeRight,
 }: ZoomableImageViewportProps) {
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [isInteracting, setIsInteracting] = useState(false);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const mouseDragStart = useRef<{ x: number; y: number } | null>(null);
   const touchPanStart = useRef<{ x: number; y: number } | null>(null);
+  const swipeStart = useRef<{ x: number; y: number } | null>(null);
   const pinchStartDist = useRef<number | null>(null);
   const pinchStartScale = useRef<number>(1);
   const lastTapTime = useRef<number>(0);
@@ -144,6 +150,7 @@ export function ZoomableImageViewport({
     if (e.touches.length === 2) {
       setIsInteracting(true);
       touchPanStart.current = null;
+      swipeStart.current = null;
       pinchStartDist.current = getTouchDistance(e.touches);
       pinchStartScale.current = scaleRef.current;
       return;
@@ -155,6 +162,7 @@ export function ZoomableImageViewport({
       if (now - lastTapTime.current < 280) {
         lastTapTime.current = 0;
         touchPanStart.current = null;
+        swipeStart.current = null;
         toggleDoubleTapZoom(touch.clientX, touch.clientY);
         return;
       }
@@ -162,10 +170,13 @@ export function ZoomableImageViewport({
 
       if (scaleRef.current > 1) {
         setIsInteracting(true);
+        swipeStart.current = null;
         touchPanStart.current = {
           x: touch.clientX - offset.x,
           y: touch.clientY - offset.y,
         };
+      } else {
+        swipeStart.current = { x: touch.clientX, y: touch.clientY };
       }
     }
   };
@@ -196,6 +207,20 @@ export function ZoomableImageViewport({
       pinchStartDist.current = null;
     }
     if (e.touches.length === 0) {
+      if (
+        swipeStart.current &&
+        scaleRef.current <= 1 &&
+        e.changedTouches.length === 1
+      ) {
+        const t = e.changedTouches[0];
+        const dx = t.clientX - swipeStart.current.x;
+        const dy = t.clientY - swipeStart.current.y;
+        if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+          if (dx < 0) onSwipeLeft?.();
+          else onSwipeRight?.();
+        }
+      }
+      swipeStart.current = null;
       touchPanStart.current = null;
       setIsInteracting(false);
     } else if (e.touches.length === 1 && scaleRef.current > 1) {
@@ -233,9 +258,20 @@ export function ZoomableImageViewport({
           src={src}
           alt={alt}
           draggable={false}
+          onLoad={() => setLoadedSrc(src)}
+          onError={() => setLoadedSrc(src)}
           className={`${maxHeightClass} max-w-full w-auto object-contain`}
         />
       </div>
+
+      {loadedSrc !== src && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <div className="inline-flex items-center gap-2 rounded-full bg-black/70 backdrop-blur-md ring-1 ring-white/15 px-3.5 py-2 text-xs text-slate-200 shadow-lg">
+            <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+            <span>กำลังโหลดภาพ...</span>
+          </div>
+        </div>
+      )}
 
       <span className="pointer-events-none absolute bottom-2.5 right-3 rounded-full bg-black/60 px-2.5 py-0.5 font-mono text-[10px] text-slate-300">
         {scale > 1

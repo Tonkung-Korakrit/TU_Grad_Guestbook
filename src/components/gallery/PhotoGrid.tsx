@@ -1,8 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   Camera,
   Heart,
@@ -19,6 +18,7 @@ import {
   MessageSquareQuote,
   ChevronLeft,
   ChevronRight,
+  Layers,
 } from "lucide-react";
 import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 import {
@@ -31,9 +31,15 @@ import { enqueuePendingUpload, removePendingUpload } from "@/lib/offlineQueue";
 import { retryFetch } from "@/lib/retryFetch";
 import { shareGuestbookEntry } from "@/lib/shareHelper";
 import { triggerDownload } from "@/lib/imageProcessor";
+import {
+  MAX_BATCH_PHOTOS,
+  setPendingPickedFiles,
+} from "@/lib/pendingFileStore";
+import { getEntryMediaItems } from "@/lib/mediaHelpers";
 import { RELATION_TAGS, type GuestbookEntry } from "@/types/database";
 import { PhotoModal, formatThaiDateTime } from "./PhotoModal";
 import { LiveUploadToast } from "./LiveUploadToast";
+import { HomeGallerySkeleton } from "./HomeGallerySkeleton";
 import { SafeImage } from "@/components/ui/SafeImage";
 import { AnimalAvatar } from "@/components/ui/AnimalAvatar";
 import { formatSmartWrap } from "@/lib/smartWrap";
@@ -59,8 +65,18 @@ export function PhotoGrid({
   onCountChange?: (count: number) => void;
   refreshSignal?: number;
 }) {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const initialPhotoId = searchParams.get("photo");
+  const quickPickInputRef = useRef<HTMLInputElement>(null);
+
+  const handleQuickPickFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []).slice(0, MAX_BATCH_PHOTOS);
+    if (files.length === 0) return;
+    setPendingPickedFiles(files);
+    e.target.value = "";
+    router.push("/upload");
+  };
 
   const [entries, setEntries] = useState<GuestbookEntry[]>([]);
   const [heroIndex, setHeroIndex] = useState(0);
@@ -79,6 +95,7 @@ export function PhotoGrid({
   const [showAllGrid, setShowAllGrid] = useState(false);
   const [gridSearch, setGridSearch] = useState("");
   const [gridTagFilter, setGridTagFilter] = useState<string>("ALL");
+  const [filterTags, setFilterTags] = useState<string[]>([...RELATION_TAGS]);
   const [liveToastEntry, setLiveToastEntry] = useState<GuestbookEntry | null>(
     null
   );
@@ -89,9 +106,34 @@ export function PhotoGrid({
   const resumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRemainder = useRef<number>(0);
   const totalCountRef = useRef<number>(0);
+  const serverOffsetRef = useRef<number>(0);
+  const heroIndexRef = useRef<number>(0);
+  const entriesRef = useRef<GuestbookEntry[]>([]);
   const handledInitialPhotoRef = useRef<string | null>(null);
   const heroSwipeStartRef = useRef<{ x: number; y: number } | null>(null);
   const configured = isSupabaseConfigured();
+
+  useEffect(() => {
+    heroIndexRef.current = heroIndex;
+  }, [heroIndex]);
+
+  useEffect(() => {
+    entriesRef.current = entries;
+  }, [entries]);
+
+  useEffect(() => {
+    if (!showAllGrid) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowAllGrid(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showAllGrid]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -99,6 +141,14 @@ export function PhotoGrid({
       setLikedIds(getLikedEntryIds());
       setMyLatestId(getMyLatestEntryId());
     }, 0);
+    fetch("/api/relation-tags")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { tags?: string[] } | null) => {
+        if (data?.tags && data.tags.length > 0) {
+          setFilterTags(data.tags);
+        }
+      })
+      .catch(() => null);
     return () => clearTimeout(t);
   }, []);
 
@@ -129,8 +179,12 @@ export function PhotoGrid({
           count?: number;
         };
 
-        let rows = payload.entries || [];
-        setHasMore(rows.length === PAGE_SIZE);
+        const serverRows = payload.entries || [];
+        let rows = serverRows;
+        setHasMore(serverRows.length === PAGE_SIZE);
+        serverOffsetRef.current = append
+          ? serverOffsetRef.current + serverRows.length
+          : serverRows.length;
         if (typeof payload.count === "number") {
           totalCountRef.current = payload.count;
           onCountChange?.(payload.count);
@@ -270,8 +324,14 @@ export function PhotoGrid({
           if (!newEntry.is_visible) return;
 
           const latestMine = getMyLatestEntryId();
+          const currentViewingId =
+            entriesRef.current[
+              Math.min(heroIndexRef.current, Math.max(0, entriesRef.current.length - 1))
+            ]?.id;
+
           setEntries((prev) => {
             if (prev.some((e) => e.id === newEntry.id)) return prev;
+            serverOffsetRef.current += 1;
             const next = prioritizeMyLatest([newEntry, ...prev], latestMine);
             totalCountRef.current = Math.max(totalCountRef.current + 1, next.length);
             onCountChange?.(totalCountRef.current);
@@ -282,6 +342,14 @@ export function PhotoGrid({
             setMyLatestId(newEntry.id);
             setHeroIndex(0);
           } else {
+            if (currentViewingId) {
+              setHeroIndex((curIdx) => {
+                // Keep viewer anchored on the same card when someone else posts ahead of it
+                const hadMineAtZero = latestMine && entriesRef.current[0]?.id === latestMine;
+                if (hadMineAtZero && curIdx === 0) return 0;
+                return curIdx + 1;
+              });
+            }
             setLiveToastEntry(newEntry);
             setTimeout(() => {
               setLiveToastEntry((cur) =>
@@ -366,12 +434,11 @@ export function PhotoGrid({
 
   const filteredGridEntries = useMemo(() => {
     const q = gridSearch.trim().toLowerCase();
+    const knownFilterTags = filterTags.filter((t) => t !== "Other");
     return entries.filter((entry) => {
       if (gridTagFilter !== "ALL") {
         if (gridTagFilter === "Other") {
-          const isKnown = (RELATION_TAGS as readonly string[]).includes(
-            entry.relation_tag || ""
-          );
+          const isKnown = knownFilterTags.includes(entry.relation_tag || "");
           if (entry.relation_tag !== "Other" && isKnown) return false;
           if (!entry.relation_tag) return false;
         } else if (entry.relation_tag !== gridTagFilter) {
@@ -385,7 +452,7 @@ export function PhotoGrid({
         (entry.relation_tag || "").toLowerCase().includes(q)
       );
     });
-  }, [entries, gridSearch, gridTagFilter]);
+  }, [entries, filterTags, gridSearch, gridTagFilter]);
 
   // Seamless infinite loop auto-drift for bottom friendship strip ONLY
   useEffect(() => {
@@ -585,16 +652,7 @@ export function PhotoGrid({
   }
 
   if (loading) {
-    return (
-      <div className="w-full max-w-lg md:max-w-xl lg:max-w-6xl mx-auto px-2.5 sm:px-4 lg:px-6 pt-2 sm:pt-3 lg:py-6 pb-4 flex-1 flex flex-col lg:grid lg:grid-cols-[minmax(0,1.15fr)_minmax(340px,0.85fr)] lg:gap-8 gap-3">
-        <div className="h-[440px] lg:h-[540px] rounded-2xl sm:rounded-3xl bg-slate-900/70 animate-pulse" />
-        <div className="flex lg:hidden gap-3 overflow-hidden px-1 sm:px-0">
-          <div className="w-44 h-28 rounded-2xl bg-slate-800/90 shrink-0 animate-pulse" />
-          <div className="w-44 h-28 rounded-2xl bg-slate-800/90 shrink-0 animate-pulse" />
-        </div>
-        <div className="hidden lg:block h-[540px] rounded-3xl bg-slate-900/60 animate-pulse" />
-      </div>
-    );
+    return <HomeGallerySkeleton />;
   }
 
   if (errorMsg && entries.length === 0) {
@@ -626,20 +684,30 @@ export function PhotoGrid({
             กดปุ่มด้านล่างเพื่อถ่ายรูปอวยพรเป็นคนแรก
           </p>
         </div>
-        <Link
-          href="/upload"
+        <button
+          type="button"
+          onClick={() => quickPickInputRef.current?.click()}
           aria-label="ถ่ายรูป"
           title="ถ่ายรูป"
           className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 shadow-xl shadow-emerald-500/25 transition"
         >
           <Camera className="w-7 h-7" />
-        </Link>
+        </button>
+        <input
+          ref={quickPickInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          onChange={handleQuickPickFile}
+          className="hidden"
+        />
       </div>
     );
   }
 
   const safeHeroIndex = Math.min(heroIndex, entries.length - 1);
   const current = entries[safeHeroIndex];
+  const currentMedia = getEntryMediaItems(current);
   const isCurrentLiked = likedIds.has(current.id);
   const isCurrentMine = current.id === myLatestId;
 
@@ -691,6 +759,14 @@ export function PhotoGrid({
 
   return (
     <div className="w-full max-w-lg md:max-w-xl lg:max-w-6xl mx-auto px-2.5 sm:px-4 lg:px-6 pt-2 sm:pt-3 lg:py-6 pb-24 lg:pb-6 flex-1 flex flex-col lg:grid lg:grid-cols-[minmax(0,1.15fr)_minmax(340px,0.85fr)] lg:gap-8 lg:items-start">
+      <input
+        ref={quickPickInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        onChange={handleQuickPickFile}
+        className="hidden"
+      />
       {/* Left Column (iPad Landscape / PC) / Main Card (Mobile & iPad Portrait) */}
       <div className="relative">
         <div
@@ -758,6 +834,18 @@ export function PhotoGrid({
               className="block w-full h-auto cursor-pointer transition-opacity duration-300"
             />
 
+            {currentMedia.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setModalEntry(current)}
+                title={`อัลบั้มนี้มี ${currentMedia.length} รูป — แตะเพื่อดูทั้งหมด`}
+                className="absolute top-2.5 right-2.5 z-10 inline-flex items-center gap-1 rounded-full bg-black/55 hover:bg-black/80 backdrop-blur-md ring-1 ring-white/20 px-2.5 py-1 font-mono text-[11px] font-medium text-white shadow transition"
+              >
+                <Layers className="w-3.5 h-3.5 text-emerald-300" />
+                <span>{currentMedia.length}</span>
+              </button>
+            )}
+
             {entries.length > 1 && (
               <>
                 <button
@@ -766,10 +854,10 @@ export function PhotoGrid({
                     e.stopPropagation();
                     goToPrevHero();
                   }}
-                  aria-label="รูปก่อนหน้า"
-                  className="hidden lg:flex absolute left-3 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-slate-950/60 hover:bg-slate-950/85 backdrop-blur-md ring-1 ring-white/20 text-white items-center justify-center opacity-0 group-hover/hero:opacity-100 transition"
+                  aria-label="โพสต์ก่อนหน้า"
+                  className="hidden lg:flex absolute left-2 top-1/2 -translate-y-1/2 z-10 p-2 text-white/80 hover:text-white opacity-0 group-hover/hero:opacity-100 drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)] transition"
                 >
-                  <ChevronLeft className="w-5 h-5" />
+                  <ChevronLeft className="w-7 h-7" />
                 </button>
                 <button
                   type="button"
@@ -777,10 +865,10 @@ export function PhotoGrid({
                     e.stopPropagation();
                     goToNextHero();
                   }}
-                  aria-label="รูปถัดไป"
-                  className="hidden lg:flex absolute right-3 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-slate-950/60 hover:bg-slate-950/85 backdrop-blur-md ring-1 ring-white/20 text-white items-center justify-center opacity-0 group-hover/hero:opacity-100 transition"
+                  aria-label="โพสต์ถัดไป"
+                  className="hidden lg:flex absolute right-2 top-1/2 -translate-y-1/2 z-10 p-2 text-white/80 hover:text-white opacity-0 group-hover/hero:opacity-100 drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)] transition"
                 >
-                  <ChevronRight className="w-5 h-5" />
+                  <ChevronRight className="w-7 h-7" />
                 </button>
               </>
             )}
@@ -867,13 +955,14 @@ export function PhotoGrid({
       {/* Right Column (iPad Landscape & PC >= lg): Full Message + Quick Grid + Upload CTA */}
       <aside className="hidden lg:flex flex-col gap-4 sticky top-20 rounded-3xl bg-[#0d1422]/90 backdrop-blur-md ring-1 ring-white/[0.08] border-t border-white/15 p-5 shadow-[0_24px_60px_rgba(0,0,0,0.75)]">
         {/* Upload CTA */}
-        <Link
-          href="/upload"
+        <button
+          type="button"
+          onClick={() => quickPickInputRef.current?.click()}
           className="w-full flex items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 active:scale-[0.99] text-slate-950 font-bold py-3.5 px-5 text-sm shadow-lg shadow-emerald-500/25 transition"
         >
           <Camera className="w-5 h-5" />
           <span>ถ่ายรูป / ส่งคำอวยพร</span>
-        </Link>
+        </button>
 
         {/* Active Entry Full Message Preview */}
         <div className="rounded-2xl bg-white/[0.03] border border-white/[0.07] p-4 space-y-2">
@@ -947,10 +1036,11 @@ export function PhotoGrid({
             <button
               type="button"
               disabled={loadingMore}
-              onClick={() => void fetchPage(entries.length, true)}
-              className="w-full rounded-xl border border-white/10 hover:border-emerald-500/40 bg-white/[0.03] hover:bg-white/[0.06] py-2 text-xs font-mono text-emerald-300 transition disabled:opacity-50"
+              onClick={() => void fetchPage(serverOffsetRef.current, true)}
+              className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/10 hover:border-emerald-500/40 bg-white/[0.03] hover:bg-white/[0.06] py-2 text-xs font-mono text-emerald-300 transition disabled:opacity-50"
             >
-              {loadingMore ? "กำลังโหลด..." : "+ โหลดรูปเพิ่มเติม"}
+              {loadingMore && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{loadingMore ? "กำลังโหลด..." : "+ โหลดรูปเพิ่มเติม"}</span>
             </button>
           )}
         </div>
@@ -1006,22 +1096,27 @@ export function PhotoGrid({
               <button
                 type="button"
                 disabled={loadingMore}
-                onClick={() => void fetchPage(entries.length, true)}
-                className="shrink-0 text-emerald-400 hover:text-emerald-300 disabled:opacity-50 transition"
+                onClick={() => void fetchPage(serverOffsetRef.current, true)}
+                className="shrink-0 inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 disabled:opacity-50 transition"
               >
-                {loadingMore ? "..." : "+ เพิ่ม"}
+                {loadingMore ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <span>+ เพิ่ม</span>
+                )}
               </button>
             )}
           </div>
 
-          <Link
-            href="/upload"
+          <button
+            type="button"
+            onClick={() => quickPickInputRef.current?.click()}
             aria-label="ถ่ายรูป"
             title="ถ่ายรูป"
             className="shrink-0 -mt-5 min-[360px]:-mt-6 inline-flex items-center justify-center w-14 h-14 min-[360px]:w-16 min-[360px]:h-16 rounded-full bg-gradient-to-br from-emerald-400 to-teal-500 hover:from-emerald-300 hover:to-teal-400 hover:-translate-y-0.5 active:scale-95 text-slate-950 ring-4 ring-[#090d16] shadow-[0_14px_32px_rgba(0,0,0,0.9),0_6px_22px_rgba(16,185,129,0.45)] transition"
           >
             <Camera className="w-6 h-6 min-[360px]:w-7 min-[360px]:h-7" />
-          </Link>
+          </button>
 
           <div className="flex-1 min-w-0 flex justify-end">
             <button
@@ -1073,7 +1168,7 @@ export function PhotoGrid({
                 />
               </div>
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                {["ALL", ...RELATION_TAGS].map((tag) => {
+                {["ALL", ...filterTags].map((tag) => {
                   const active = gridTagFilter === tag;
                   return (
                     <button
@@ -1093,63 +1188,113 @@ export function PhotoGrid({
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 space-y-5">
+            <div className="flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-5">
               {filteredGridEntries.length === 0 ? (
                 <p className="text-center text-xs text-slate-400 py-12">
                   ไม่พบรูปที่ตรงกับการค้นหา
                 </p>
-              ) : null}
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-                {filteredGridEntries.map((entry) => {
-                  const idx = entries.findIndex((e) => e.id === entry.id);
-                  const isActiveHero = idx === safeHeroIndex;
-                  const isMine = entry.id === myLatestId;
-                  return (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      onClick={() => {
-                        selectPhotoByIndex(idx);
-                        setShowAllGrid(false);
-                      }}
-                      className={`group relative aspect-[4/3] rounded-2xl overflow-hidden bg-slate-900 text-left transition ${
-                        isActiveHero
-                          ? "ring-2 ring-emerald-400"
-                          : "hover:ring-1 hover:ring-slate-600"
-                      }`}
-                    >
-                      <SafeImage
-                        src={entry.thumb_image_url}
-                        alt={entry.guest_name}
-                        loading="lazy"
-                        decoding="async"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      />
-                      {isMine && (
-                        <span className="absolute top-2 left-2 rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-semibold text-slate-950">
-                          ของคุณ
-                        </span>
-                      )}
-                      <div className="absolute inset-x-0 bottom-0 pt-8 pb-2 px-2.5 bg-gradient-to-t from-black/90 via-black/50 to-transparent flex items-end justify-between gap-2">
-                        <span className="text-xs font-medium text-white truncate">
-                          {entry.guest_name}
-                        </span>
-                        <span className="inline-flex items-center gap-1 font-mono text-[10px] text-white/80 shrink-0">
-                          <Heart className="w-2.5 h-2.5" />
-                          {entry.likes_count}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+              ) : (
+                <div className="columns-2 sm:columns-3 md:columns-4 gap-3 sm:gap-4 p-0.5">
+                  {filteredGridEntries.map((entry) => {
+                    const idx = entries.findIndex((e) => e.id === entry.id);
+                    const isActiveHero = idx === safeHeroIndex;
+                    const isMine = entry.id === myLatestId;
+                    const isLiked = likedIds.has(entry.id);
+                    const mediaCount = getEntryMediaItems(entry).length;
+
+                    return (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        onClick={() => {
+                          selectPhotoByIndex(idx);
+                          setShowAllGrid(false);
+                        }}
+                        className={`group w-full break-inside-avoid mb-3 sm:mb-4 block text-left rounded-2xl overflow-hidden bg-[#111928] border-t border-white/15 shadow-[0_14px_34px_rgba(0,0,0,0.8)] transition-all duration-200 hover:-translate-y-0.5 ${
+                          isActiveHero
+                            ? "ring-2 ring-emerald-400 shadow-[0_14px_36px_rgba(16,185,129,0.22)]"
+                            : "ring-1 ring-white/[0.08] hover:ring-white/25"
+                        }`}
+                      >
+                        {/* Uncropped natural-aspect photo */}
+                        <div className="relative w-full bg-[#05070c] overflow-hidden">
+                          <SafeImage
+                            src={entry.thumb_image_url}
+                            alt={entry.guest_name}
+                            loading="lazy"
+                            decoding="async"
+                            className="block w-full h-auto group-hover:scale-[1.03] transition-transform duration-300"
+                          />
+
+                          {isMine && (
+                            <span className="absolute top-2 left-2 rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-semibold text-slate-950 shadow">
+                              ของคุณ
+                            </span>
+                          )}
+
+                          {mediaCount > 1 && (
+                            <span className="absolute top-2 right-2 inline-flex items-center gap-1 rounded-full bg-black/55 backdrop-blur-md ring-1 ring-white/20 px-2 py-0.5 font-mono text-[10px] font-medium text-white shadow">
+                              <Layers className="w-3 h-3 text-emerald-300" />
+                              <span>{mediaCount}</span>
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Compact card footer below image (never covers faces) */}
+                        <div className="px-2.5 py-2 space-y-1 bg-[#0d1422]">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <AnimalAvatar
+                                seed={entry.author_avatar_seed || entry.id}
+                                alt={entry.guest_name}
+                                className="w-5 h-5"
+                              />
+                              <span className="text-xs font-semibold text-white truncate">
+                                {entry.guest_name}
+                              </span>
+                            </div>
+
+                            <span
+                              className={`inline-flex items-center gap-1 font-mono text-[10px] shrink-0 ${
+                                isLiked ? "text-rose-400" : "text-slate-400"
+                              }`}
+                            >
+                              <Heart
+                                className={`w-3 h-3 ${
+                                  isLiked ? "fill-rose-400 text-rose-400" : ""
+                                }`}
+                              />
+                              {entry.likes_count}
+                            </span>
+                          </div>
+
+                          {(entry.relation_tag || entry.message) && (
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              {entry.relation_tag && (
+                                <span className="shrink-0 max-w-[85px] truncate rounded-full bg-white/[0.08] px-1.5 py-0.5 font-mono text-[9px] text-emerald-300">
+                                  {entry.relation_tag}
+                                </span>
+                              )}
+                              {entry.message && (
+                                <span className="min-w-0 truncate text-[11px] text-slate-400">
+                                  {formatSmartWrap(entry.message)}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {hasMore && (
                 <div className="flex justify-center pb-4">
                   <button
                     type="button"
                     disabled={loadingMore}
-                    onClick={() => void fetchPage(entries.length, true)}
+                    onClick={() => void fetchPage(serverOffsetRef.current, true)}
                     className="inline-flex items-center gap-2 rounded-full bg-[#0d131f] hover:bg-slate-800 px-4 py-2 text-xs font-mono text-slate-200 transition"
                   >
                     {loadingMore ? (
@@ -1167,6 +1312,7 @@ export function PhotoGrid({
 
       {modalEntry && (
         <PhotoModal
+          key={modalEntry.id}
           entry={modalEntry}
           liked={likedIds.has(modalEntry.id)}
           onToggleLike={(id) => void handleToggleLike(id)}
