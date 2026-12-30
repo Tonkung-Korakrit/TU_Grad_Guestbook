@@ -15,6 +15,7 @@ import {
   Maximize2,
   LayoutGrid,
   X,
+  Search,
 } from "lucide-react";
 import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 import {
@@ -25,7 +26,7 @@ import {
 import { retryFetch } from "@/lib/retryFetch";
 import { shareGuestbookEntry } from "@/lib/shareHelper";
 import { triggerDownload } from "@/lib/imageProcessor";
-import type { GuestbookEntry } from "@/types/database";
+import { RELATION_TAGS, type GuestbookEntry } from "@/types/database";
 import { PhotoModal } from "./PhotoModal";
 import { LiveUploadToast } from "./LiveUploadToast";
 import { SafeImage } from "@/components/ui/SafeImage";
@@ -68,6 +69,8 @@ export function PhotoGrid({
 
   const [modalEntry, setModalEntry] = useState<GuestbookEntry | null>(null);
   const [showAllGrid, setShowAllGrid] = useState(false);
+  const [gridSearch, setGridSearch] = useState("");
+  const [gridTagFilter, setGridTagFilter] = useState<string>("ALL");
   const [liveToastEntry, setLiveToastEntry] = useState<GuestbookEntry | null>(
     null
   );
@@ -77,6 +80,8 @@ export function PhotoGrid({
   const isStripPaused = useRef<boolean>(false);
   const resumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRemainder = useRef<number>(0);
+  const totalCountRef = useRef<number>(0);
+  const handledInitialPhotoRef = useRef<string | null>(null);
   const configured = isSupabaseConfigured();
 
   useEffect(() => {
@@ -117,6 +122,7 @@ export function PhotoGrid({
         let rows = payload.entries || [];
         setHasMore(rows.length === PAGE_SIZE);
         if (typeof payload.count === "number") {
+          totalCountRef.current = payload.count;
           onCountChange?.(payload.count);
         }
 
@@ -196,9 +202,12 @@ export function PhotoGrid({
     return () => clearTimeout(t);
   }, [fetchPage]);
 
-  // Handle shared ?photo=<id> link
+  // Handle shared ?photo=<id> link (only once per initialPhotoId after initial load)
   useEffect(() => {
-    if (!initialPhotoId || !configured) return;
+    if (!initialPhotoId || !configured || loading) return;
+    if (handledInitialPhotoRef.current === initialPhotoId) return;
+    handledInitialPhotoRef.current = initialPhotoId;
+
     const idx = entries.findIndex((e) => e.id === initialPhotoId);
     if (idx !== -1) {
       const t = setTimeout(() => {
@@ -222,7 +231,7 @@ export function PhotoGrid({
         }
       })
       .catch(() => null);
-  }, [initialPhotoId, entries, configured]);
+  }, [initialPhotoId, entries, configured, loading]);
 
   // Supabase Realtime updates
   useEffect(() => {
@@ -246,7 +255,8 @@ export function PhotoGrid({
           setEntries((prev) => {
             if (prev.some((e) => e.id === newEntry.id)) return prev;
             const next = prioritizeMyLatest([newEntry, ...prev], latestMine);
-            onCountChange?.(next.length);
+            totalCountRef.current = Math.max(totalCountRef.current + 1, next.length);
+            onCountChange?.(totalCountRef.current);
             return next;
           });
 
@@ -273,14 +283,46 @@ export function PhotoGrid({
         (payload) => {
           const updated = payload.new as GuestbookEntry;
           setEntries((prev) => {
+            const exists = prev.some((e) => e.id === updated.id);
             if (!updated.is_visible) {
-              return prev.filter((e) => e.id !== updated.id);
+              if (!exists) return prev;
+              const next = prev.filter((e) => e.id !== updated.id);
+              totalCountRef.current = Math.max(0, totalCountRef.current - 1);
+              onCountChange?.(totalCountRef.current);
+              return next;
+            }
+            if (!exists) {
+              const next = [updated, ...prev];
+              totalCountRef.current = Math.max(totalCountRef.current + 1, next.length);
+              onCountChange?.(totalCountRef.current);
+              return next;
             }
             return prev.map((e) => (e.id === updated.id ? updated : e));
           });
-          setModalEntry((cur) =>
-            cur?.id === updated.id ? updated : cur
-          );
+          setModalEntry((cur) => {
+            if (cur?.id !== updated.id) return cur;
+            return updated.is_visible ? updated : null;
+          });
+        }
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "DELETE",
+          schema: "public",
+          table: "guestbook_entries",
+        },
+        (payload) => {
+          const deletedId = (payload.old as { id?: string })?.id;
+          if (!deletedId) return;
+          setEntries((prev) => {
+            if (!prev.some((e) => e.id === deletedId)) return prev;
+            const next = prev.filter((e) => e.id !== deletedId);
+            totalCountRef.current = Math.max(0, totalCountRef.current - 1);
+            onCountChange?.(totalCountRef.current);
+            return next;
+          });
+          setModalEntry((cur) => (cur?.id === deletedId ? null : cur));
         }
       )
       .subscribe();
@@ -303,6 +345,29 @@ export function PhotoGrid({
     }
     return list;
   }, [entries]);
+
+  const filteredGridEntries = useMemo(() => {
+    const q = gridSearch.trim().toLowerCase();
+    return entries.filter((entry) => {
+      if (gridTagFilter !== "ALL") {
+        if (gridTagFilter === "Other") {
+          const isKnown = (RELATION_TAGS as readonly string[]).includes(
+            entry.relation_tag || ""
+          );
+          if (entry.relation_tag !== "Other" && isKnown) return false;
+          if (!entry.relation_tag) return false;
+        } else if (entry.relation_tag !== gridTagFilter) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return (
+        entry.guest_name.toLowerCase().includes(q) ||
+        (entry.message || "").toLowerCase().includes(q) ||
+        (entry.relation_tag || "").toLowerCase().includes(q)
+      );
+    });
+  }, [entries, gridSearch, gridTagFilter]);
 
   // Seamless infinite loop auto-drift for bottom friendship strip ONLY
   useEffect(() => {
@@ -741,7 +806,7 @@ export function PhotoGrid({
           >
             <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-800/80 bg-[#090d16]/90">
               <span className="text-xs font-semibold text-emerald-400">
-                รูปภาพทั้งหมด ({entries.length})
+                รูปภาพทั้งหมด ({filteredGridEntries.length}/{entries.length})
               </span>
               <button
                 type="button"
@@ -753,9 +818,47 @@ export function PhotoGrid({
               </button>
             </div>
 
+            <div className="px-4 py-3 border-b border-slate-800/60 bg-[#090d16]/70 space-y-2.5">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={gridSearch}
+                  onChange={(e) => setGridSearch(e.target.value)}
+                  placeholder="ค้นหาชื่อเพื่อน หรือคำอวยพร..."
+                  className="w-full rounded-xl border border-slate-800 bg-[#0d131f] pl-9 pr-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                {["ALL", ...RELATION_TAGS].map((tag) => {
+                  const active = gridTagFilter === tag;
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setGridTagFilter(tag)}
+                      className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-mono border transition ${
+                        active
+                          ? "bg-emerald-500/20 border-emerald-400/70 text-emerald-300"
+                          : "bg-[#0d131f] border-slate-800 text-slate-400 hover:border-slate-700"
+                      }`}
+                    >
+                      {tag === "ALL" ? "ทั้งหมด" : tag}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="flex-1 overflow-y-auto p-4 space-y-5">
+              {filteredGridEntries.length === 0 ? (
+                <p className="text-center text-xs text-slate-400 py-12">
+                  ไม่พบรูปที่ตรงกับการค้นหา
+                </p>
+              ) : null}
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-                {entries.map((entry, idx) => {
+                {filteredGridEntries.map((entry) => {
+                  const idx = entries.findIndex((e) => e.id === entry.id);
                   const isActiveHero = idx === safeHeroIndex;
                   const isMine = entry.id === myLatestId;
                   return (

@@ -1,36 +1,43 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { deleteR2Object } from "@/lib/r2";
+import { isAdminRequestAuthorized } from "@/lib/adminAuth";
 import {
   MAX_GUEST_NAME_LENGTH,
   MAX_MESSAGE_LENGTH,
+  MAX_RELATION_TAG_LENGTH,
 } from "@/types/database";
 
-function isAuthorized(req: NextRequest): boolean {
-  const expected = process.env.ADMIN_PASSWORD;
-  if (!expected) return false;
-  const provided = req.headers.get("x-admin-password");
-  return Boolean(provided && provided === expected);
-}
-
 export async function GET(req: NextRequest) {
-  if (!isAuthorized(req)) {
+  if (!isAdminRequestAuthorized(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   try {
+    const { searchParams } = new URL(req.url);
+    const offset = Math.max(0, Number(searchParams.get("offset") || "0") || 0);
+    const limit = Math.min(
+      500,
+      Math.max(1, Number(searchParams.get("limit") || "200") || 200)
+    );
+
     const supabase = getSupabaseAdmin();
-    const { data, error } = await supabase
+    const { data, error, count } = await supabase
       .from("guestbook_entries")
-      .select("*")
+      .select("*", { count: offset === 0 ? "exact" : undefined })
       .order("created_at", { ascending: false })
-      .limit(200);
+      .range(offset, offset + limit - 1);
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    return NextResponse.json({ entries: data ?? [] });
+    const rows = data ?? [];
+    return NextResponse.json({
+      entries: rows,
+      count: typeof count === "number" ? count : undefined,
+      hasMore: rows.length === limit,
+    });
   } catch (err) {
     console.error("[admin GET] error:", err);
     return NextResponse.json(
@@ -41,7 +48,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  if (!isAuthorized(req)) {
+  if (!isAdminRequestAuthorized(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -76,6 +83,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const relationTag = body.relation_tag?.trim() || null;
+    if (relationTag && relationTag.length > MAX_RELATION_TAG_LENGTH) {
+      return NextResponse.json(
+        { error: `relation_tag max length is ${MAX_RELATION_TAG_LENGTH} chars.` },
+        { status: 400 }
+      );
+    }
+
     const thumbUrl = body.thumb_image_url?.trim() || "/images/fallback-photo.jpg";
     const thumbKey = body.thumb_storage_key?.trim() || "local-fallback";
 
@@ -84,7 +99,7 @@ export async function POST(req: NextRequest) {
       .from("guestbook_entries")
       .insert({
         guest_name: guestName,
-        relation_tag: body.relation_tag?.trim() || null,
+        relation_tag: relationTag,
         message,
         thumb_image_url: thumbUrl,
         original_image_url: body.original_image_url?.trim() || null,
@@ -111,7 +126,7 @@ export async function POST(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
-  if (!isAuthorized(req)) {
+  if (!isAdminRequestAuthorized(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -146,7 +161,14 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (body.relation_tag !== undefined) {
-      updates.relation_tag = body.relation_tag?.trim() || null;
+      const tag = body.relation_tag?.trim() || null;
+      if (tag && tag.length > MAX_RELATION_TAG_LENGTH) {
+        return NextResponse.json(
+          { error: `relation_tag max length is ${MAX_RELATION_TAG_LENGTH} chars.` },
+          { status: 400 }
+        );
+      }
+      updates.relation_tag = tag;
     }
 
     if (body.message !== undefined) {
@@ -190,7 +212,7 @@ export async function PATCH(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  if (!isAuthorized(req)) {
+  if (!isAdminRequestAuthorized(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

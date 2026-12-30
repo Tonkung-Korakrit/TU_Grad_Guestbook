@@ -6,6 +6,7 @@ export interface PendingUploadRecord {
   id: string;
   stage: "full" | "original_only";
   entryId?: string;
+  uploadToken?: string;
   guestName: string;
   relationTag: string | null;
   message: string | null;

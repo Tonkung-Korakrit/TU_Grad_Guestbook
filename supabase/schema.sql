@@ -51,16 +51,9 @@ FOR SELECT
 TO anon, authenticated
 USING (is_visible = TRUE);
 
+-- Public inserts are handled server-side via POST /api/entries (service_role)
+-- so profanity filtering, rate limiting, and upload tokens are enforced.
 DROP POLICY IF EXISTS "Public can insert guestbook entries" ON guestbook_entries;
-CREATE POLICY "Public can insert guestbook entries"
-ON guestbook_entries
-FOR INSERT
-TO anon, authenticated
-WITH CHECK (
-    is_visible = TRUE
-    AND char_length(trim(guest_name)) BETWEEN 1 AND 40
-    AND (message IS NULL OR char_length(message) <= 150)
-);
 
 -- Enable Supabase Realtime for live gallery updates
 ALTER PUBLICATION supabase_realtime ADD TABLE guestbook_entries;

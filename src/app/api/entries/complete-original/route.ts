@@ -1,13 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { getR2PublicUrl } from "@/lib/r2";
+import { verifyUploadToken } from "@/lib/uploadToken";
 
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { entryId, originalStorageKey } = body as {
+    const { entryId, originalStorageKey, uploadToken } = body as {
       entryId?: string;
       originalStorageKey?: string;
+      uploadToken?: string;
     };
 
     if (
@@ -17,6 +19,13 @@ export async function POST(req: NextRequest) {
       )
     ) {
       return NextResponse.json({ error: "Invalid entryId." }, { status: 400 });
+    }
+
+    if (!verifyUploadToken(entryId, uploadToken)) {
+      return NextResponse.json(
+        { error: "Unauthorized upload token." },
+        { status: 401 }
+      );
     }
 
     if (

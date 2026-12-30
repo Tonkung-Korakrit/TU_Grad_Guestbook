@@ -1,6 +1,10 @@
-import { getSupabaseClient } from "./supabase";
+import { isSupabaseConfigured } from "./supabase";
 import { retryFetch, uploadWithProgress } from "./retryFetch";
-import { setMyLatestEntryId } from "./clientFingerprint";
+import {
+  getRemainingCooldownSeconds,
+  recordUploadTimestamp,
+  setMyLatestEntryId,
+} from "./clientFingerprint";
 import { validateGuestbookContent } from "./profanityFilter";
 import {
   enqueuePendingUpload,
@@ -21,6 +25,13 @@ export interface StageProgressCallbacks {
   onStage2Progress?: (pct: number) => void;
   onStage2Complete?: (originalUrl: string) => void;
   onStatusText?: (text: string) => void;
+}
+
+class NonRetryableUploadError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NonRetryableUploadError";
+  }
 }
 
 async function requestPresignedUrl(params: {
@@ -44,7 +55,11 @@ async function requestPresignedUrl(params: {
 
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    throw new Error(data.error || "Failed to get upload URL");
+    const msg = data.error || "Failed to get upload URL";
+    if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+      throw new NonRetryableUploadError(msg);
+    }
+    throw new Error(msg);
   }
 
   return res.json();
@@ -58,7 +73,8 @@ export async function runStage2OriginalUpload(
     StageProgressCallbacks,
     "onStage2Progress" | "onStage2Complete" | "onStatusText"
   >,
-  skipQueueOnFail = false
+  skipQueueOnFail = false,
+  uploadToken?: string
 ): Promise<string | null> {
   try {
     callbacks?.onStatusText?.("กำลังสำรองไฟล์ความชัดสูง...");
@@ -82,7 +98,11 @@ export async function runStage2OriginalUpload(
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ entryId, originalStorageKey: storageKey }),
+        body: JSON.stringify({
+          entryId,
+          originalStorageKey: storageKey,
+          uploadToken,
+        }),
       },
       { maxRetries: 3, timeoutMs: 15_000 }
     );
@@ -101,6 +121,7 @@ export async function runStage2OriginalUpload(
         id: `orig-${entryId}`,
         stage: "original_only",
         entryId,
+        uploadToken,
         guestName: "",
         relationTag: null,
         message: null,
@@ -145,8 +166,7 @@ export async function executeTwoStageUpload(
     throw new Error(profanityError);
   }
 
-  const supabase = getSupabaseClient();
-  if (!supabase) {
+  if (!isSupabaseConfigured()) {
     throw new Error(
       "Supabase is not configured. Please set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY."
     );
@@ -193,25 +213,35 @@ export async function executeTwoStageUpload(
     );
 
     callbacks?.onStatusText?.("กำลังเผยแพร่ขึ้นบอร์ด...");
-    const { data, error } = await supabase
-      .from("guestbook_entries")
-      .insert({
-        guest_name: safeGuestName,
-        relation_tag: safeRelationTag,
-        message: safeMessage,
-        thumb_image_url: thumbPresign.publicUrl,
-        thumb_storage_key: thumbPresign.storageKey,
-        client_fingerprint: input.clientFingerprint,
-        is_visible: true,
-      })
-      .select()
-      .single();
+    const createRes = await retryFetch(
+      "/api/entries",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          guest_name: safeGuestName,
+          relation_tag: safeRelationTag,
+          message: safeMessage,
+          thumb_storage_key: thumbPresign.storageKey,
+          client_fingerprint: input.clientFingerprint,
+        }),
+      },
+      { maxRetries: 2, timeoutMs: 15_000 }
+    );
 
-    if (error || !data) {
-      throw new Error(error?.message || "Failed to save guestbook entry");
+    if (!createRes.ok) {
+      const errData = await createRes.json().catch(() => ({}));
+      const msg = errData.error || "Failed to save guestbook entry";
+      if (createRes.status === 400) {
+        throw new NonRetryableUploadError(msg);
+      }
+      throw new Error(msg);
     }
 
-    const entry = data as GuestbookEntry;
+    const { entry, uploadToken } = (await createRes.json()) as {
+      entry: GuestbookEntry;
+      uploadToken: string;
+    };
     setMyLatestEntryId(entry.id);
     callbacks?.onStage1Complete?.(entry);
 
@@ -220,11 +250,16 @@ export async function executeTwoStageUpload(
       entry.id,
       input.originalBlob,
       input.originalType,
-      callbacks
+      callbacks,
+      false,
+      uploadToken
     );
 
     return { entry, queuedOffline: false };
   } catch (err) {
+    if (err instanceof NonRetryableUploadError) {
+      throw err;
+    }
     console.warn("[uploadPipeline] Stage 1 failed, queueing offline:", err);
     if (!options?.skipQueueOnFail) {
       await enqueuePendingUpload({
@@ -251,8 +286,21 @@ export async function flushOfflineQueue(): Promise<{
   let synced = 0;
 
   for (const item of items) {
+    // Respect server 8s rate-limit window between consecutive 'full' entry creations
+    if (item.stage === "full") {
+      const waitSec = getRemainingCooldownSeconds();
+      if (waitSec > 0) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, waitSec * 1000 + 300)
+        );
+      }
+    }
+
     const ok = await processQueuedItem(item);
     if (ok) {
+      if (item.stage === "full") {
+        recordUploadTimestamp();
+      }
       await removePendingUpload(item.id);
       synced++;
     }
@@ -270,7 +318,8 @@ async function processQueuedItem(item: PendingUploadRecord): Promise<boolean> {
         item.originalBlob,
         item.originalType,
         undefined,
-        true
+        true,
+        item.uploadToken
       );
       return Boolean(url);
     }

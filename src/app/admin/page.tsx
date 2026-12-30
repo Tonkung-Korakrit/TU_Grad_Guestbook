@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -14,6 +14,8 @@ import {
   X,
   Search,
   RefreshCw,
+  Download,
+  LogOut,
 } from "lucide-react";
 import {
   GuestbookEntry,
@@ -27,21 +29,26 @@ import {
   LimitedInput,
   LimitedTextarea,
 } from "@/components/ui/LimitedFields";
-import { processDualImage } from "@/lib/imageProcessor";
+import { processDualImage, triggerDownload } from "@/lib/imageProcessor";
 import { uploadWithProgress } from "@/lib/retryFetch";
+import { buildZipBlob, type ZipEntryInput } from "@/lib/zipBuilder";
 
 type FilterMode = "all" | "visible" | "hidden";
 
 export default function AdminPage() {
   const [password, setPassword] = useState("");
   const [authenticated, setAuthenticated] = useState(false);
+  const [checkingSession, setCheckingSession] = useState(true);
   const [entries, setEntries] = useState<GuestbookEntry[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const [filterMode, setFilterMode] = useState<FilterMode>("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [exportProgress, setExportProgress] = useState<string | null>(null);
 
   // Edit modal state
   const [editingEntry, setEditingEntry] = useState<GuestbookEntry | null>(null);
@@ -50,6 +57,7 @@ export default function AdminPage() {
   const [editMessage, setEditMessage] = useState("");
   const [editVisible, setEditVisible] = useState(true);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
 
   // Create modal state
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -60,22 +68,73 @@ export default function AdminPage() {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  const fetchEntries = async (pwd: string) => {
+  const fetchEntries = useCallback(async (offset = 0, append = false) => {
+    if (append) setLoadingMore(true);
+    else setLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch(
+        `/api/admin/moderate?offset=${offset}&limit=200`
+      );
+      if (res.status === 401) {
+        setAuthenticated(false);
+        return;
+      }
+      if (!res.ok) throw new Error("Failed to load entries");
+      const data = await res.json();
+      const rows: GuestbookEntry[] = data.entries || [];
+      setEntries((prev) => {
+        if (!append) return rows;
+        const seen = new Set(prev.map((e) => e.id));
+        return [...prev, ...rows.filter((r) => !seen.has(r.id))];
+      });
+      setHasMore(Boolean(data.hasMore));
+      setAuthenticated(true);
+    } catch {
+      setErrorMsg("ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้");
+    } finally {
+      setLoading(false);
+      setLoadingMore(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/admin/session")
+      .then((res) => res.json())
+      .then((data: { authenticated?: boolean }) => {
+        if (!active) return;
+        if (data.authenticated) {
+          void fetchEntries(0, false);
+        }
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (active) setCheckingSession(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [fetchEntries]);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await fetch("/api/admin/moderate", {
-        headers: { "x-admin-password": pwd },
+      const res = await fetch("/api/admin/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
       });
       if (res.status === 401) {
         setErrorMsg("รหัสผ่านไม่ถูกต้อง");
         setAuthenticated(false);
         return;
       }
-      if (!res.ok) throw new Error("Failed to load entries");
-      const data = await res.json();
-      setEntries(data.entries || []);
-      setAuthenticated(true);
+      if (!res.ok) throw new Error("Login failed");
+      setPassword("");
+      await fetchEntries(0, false);
     } catch {
       setErrorMsg("ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้");
     } finally {
@@ -83,9 +142,10 @@ export default function AdminPage() {
     }
   };
 
-  const handleLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    void fetchEntries(password);
+  const handleLogout = async () => {
+    await fetch("/api/admin/session", { method: "DELETE" }).catch(() => null);
+    setAuthenticated(false);
+    setEntries([]);
   };
 
   const filteredEntries = useMemo(() => {
@@ -109,10 +169,14 @@ export default function AdminPage() {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
-          "x-admin-password": password,
         },
         body: JSON.stringify({ id: entry.id, is_visible: !entry.is_visible }),
       });
+      if (res.status === 401) {
+        setAuthenticated(false);
+        setErrorMsg("เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่");
+        return;
+      }
       if (res.ok) {
         const { entry: updated } = await res.json();
         setEntries((prev) =>
@@ -130,18 +194,19 @@ export default function AdminPage() {
     setEditTag(entry.relation_tag || "");
     setEditMessage(entry.message || "");
     setEditVisible(entry.is_visible);
+    setEditError(null);
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingEntry) return;
     setSavingEdit(true);
+    setEditError(null);
     try {
       const res = await fetch("/api/admin/moderate", {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
-          "x-admin-password": password,
         },
         body: JSON.stringify({
           id: editingEntry.id,
@@ -151,13 +216,22 @@ export default function AdminPage() {
           is_visible: editVisible,
         }),
       });
-      if (res.ok) {
-        const { entry: updated } = await res.json();
-        setEntries((prev) =>
-          prev.map((item) => (item.id === updated.id ? updated : item))
-        );
+      if (res.status === 401) {
         setEditingEntry(null);
+        setAuthenticated(false);
+        setErrorMsg("เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่");
+        return;
       }
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setEditError(err.error || "บันทึกการแก้ไขไม่สำเร็จ");
+        return;
+      }
+      const { entry: updated } = await res.json();
+      setEntries((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item))
+      );
+      setEditingEntry(null);
     } finally {
       setSavingEdit(false);
     }
@@ -226,7 +300,6 @@ export default function AdminPage() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-admin-password": password,
         },
         body: JSON.stringify({
           guest_name: createName.trim(),
@@ -268,15 +341,83 @@ export default function AdminPage() {
         method: "DELETE",
         headers: {
           "Content-Type": "application/json",
-          "x-admin-password": password,
         },
         body: JSON.stringify({ id }),
       });
+      if (res.status === 401) {
+        setAuthenticated(false);
+        setErrorMsg("เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่");
+        return;
+      }
       if (res.ok) {
         setEntries((prev) => prev.filter((e) => e.id !== id));
       }
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleExportZip = async () => {
+    if (entries.length === 0 || exportProgress) return;
+    const targetList = filteredEntries.length > 0 ? filteredEntries : entries;
+    setExportProgress(`0/${targetList.length}`);
+
+    try {
+      const zipItems: ZipEntryInput[] = [];
+      const manifest = targetList.map((e, i) => ({
+        index: i + 1,
+        id: e.id,
+        guest_name: e.guest_name,
+        relation_tag: e.relation_tag,
+        message: e.message,
+        likes_count: e.likes_count,
+        is_visible: e.is_visible,
+        created_at: e.created_at,
+      }));
+      zipItems.push({
+        filename: "guestbook-messages.json",
+        data: new TextEncoder().encode(JSON.stringify(manifest, null, 2)),
+      });
+
+      for (let i = 0; i < targetList.length; i++) {
+        const entry = targetList[i];
+        setExportProgress(`${i + 1}/${targetList.length}`);
+        const sourceUrl = entry.original_image_url || entry.thumb_image_url;
+        if (!sourceUrl) continue;
+
+        const fetchUrl = sourceUrl.startsWith("/")
+          ? sourceUrl
+          : `/api/download?url=${encodeURIComponent(sourceUrl)}&name=photo.jpg`;
+
+        try {
+          const res = await fetch(fetchUrl);
+          if (!res.ok) continue;
+          const buf = await res.arrayBuffer();
+          const contentType = res.headers.get("content-type") || "";
+          const ext = contentType.includes("webp")
+            ? "webp"
+            : contentType.includes("png")
+            ? "png"
+            : "jpg";
+          const safeName =
+            entry.guest_name.replace(/[^a-zA-Z0-9ก-๙_-]/g, "_") || "guest";
+          const num = String(i + 1).padStart(3, "0");
+          zipItems.push({
+            filename: `photos/${num}-${safeName}-${entry.id.slice(0, 6)}.${ext}`,
+            data: new Uint8Array(buf),
+          });
+        } catch {
+          // skip failed individual image so remaining photos still export
+        }
+      }
+
+      const zipBlob = buildZipBlob(zipItems);
+      await triggerDownload(
+        zipBlob,
+        `grad-guestbook-${new Date().toISOString().slice(0, 10)}.zip`
+      );
+    } finally {
+      setExportProgress(null);
     }
   };
 
@@ -294,15 +435,33 @@ export default function AdminPage() {
             <ArrowLeft className="w-4 h-4" />
             กลับหน้าหลัก
           </Link>
-          <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-400">
-            <Shield className="w-4 h-4" />
-            <span>Korakrit_P</span>
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-400">
+              <Shield className="w-4 h-4" />
+              <span>Korakrit_P</span>
+            </div>
+            {authenticated && (
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                title="ออกจากระบบ"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-800 hover:border-slate-700 bg-[#0d131f] px-2.5 py-1.5 text-[11px] text-slate-300 hover:text-rose-300 transition"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                ออก
+              </button>
+            )}
           </div>
         </div>
       </header>
 
       <main className="flex-1 max-w-5xl w-full mx-auto px-4 py-6">
-        {!authenticated ? (
+        {checkingSession ? (
+          <div className="flex items-center justify-center py-20 text-xs text-slate-400 gap-2">
+            <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+            กำลังตรวจสอบสิทธิ์...
+          </div>
+        ) : !authenticated ? (
           <form
             onSubmit={handleLogin}
             className="max-w-sm mx-auto rounded-xl border border-slate-800 bg-[#0d131f] p-6 space-y-4 mt-8"
@@ -347,7 +506,19 @@ export default function AdminPage() {
 
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => void fetchEntries(password)}
+                  onClick={() => void handleExportZip()}
+                  disabled={Boolean(exportProgress) || entries.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 hover:border-slate-700 bg-[#0d131f] px-3 py-2 text-xs text-cyan-300 transition disabled:opacity-50"
+                >
+                  {exportProgress ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  {exportProgress ? `กำลังโหลด ${exportProgress}` : "Export ZIP"}
+                </button>
+                <button
+                  onClick={() => void fetchEntries(0, false)}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 hover:border-slate-700 bg-[#0d131f] px-3 py-2 text-xs text-slate-300 transition"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
@@ -477,6 +648,20 @@ export default function AdminPage() {
                 </div>
               ))}
             </div>
+
+            {hasMore && (
+              <div className="flex justify-center pt-2">
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={() => void fetchEntries(entries.length, true)}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-800 hover:border-slate-700 bg-[#0d131f] px-4 py-2 text-xs text-slate-200 transition disabled:opacity-50"
+                >
+                  {loadingMore && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  โหลดรายการเพิ่มเติม
+                </button>
+              </div>
+            )}
           </div>
         )}
       </main>
@@ -555,6 +740,10 @@ export default function AdminPage() {
               />
               แสดงบนบอร์ดสาธารณะ
             </label>
+
+            {editError && (
+              <p className="text-xs text-rose-400">{editError}</p>
+            )}
 
             <div className="flex gap-2 pt-1">
               <button

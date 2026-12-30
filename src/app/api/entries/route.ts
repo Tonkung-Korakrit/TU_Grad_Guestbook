@@ -1,5 +1,36 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
+import {
+  getSupabaseAdmin,
+  getSupabaseClient,
+  isSupabaseConfigured,
+} from "@/lib/supabase";
+import { getR2PublicUrl, isR2Configured } from "@/lib/r2";
+import { validateGuestbookContent } from "@/lib/profanityFilter";
+import { createUploadToken } from "@/lib/uploadToken";
+import {
+  MAX_GUEST_NAME_LENGTH,
+  MAX_MESSAGE_LENGTH,
+  MAX_RELATION_TAG_LENGTH,
+} from "@/types/database";
+
+const RECENT_POSTS = new Map<string, number>();
+const RATE_LIMIT_WINDOW_MS = 8_000;
+
+function checkRateLimit(key: string): boolean {
+  const now = Date.now();
+  // Prune expired entries occasionally
+  if (RECENT_POSTS.size > 500) {
+    for (const [k, ts] of RECENT_POSTS.entries()) {
+      if (now - ts > RATE_LIMIT_WINDOW_MS) RECENT_POSTS.delete(k);
+    }
+  }
+  const last = RECENT_POSTS.get(key);
+  if (last && now - last < RATE_LIMIT_WINDOW_MS) {
+    return false;
+  }
+  RECENT_POSTS.set(key, now);
+  return true;
+}
 
 export async function GET(req: NextRequest) {
   if (!isSupabaseConfigured()) {
@@ -50,7 +81,7 @@ export async function GET(req: NextRequest) {
 
   const { data, error, count } = await supabase
     .from("guestbook_entries")
-    .select("*", { count: offset === 0 ? "estimated" : undefined })
+    .select("*", { count: offset === 0 ? "exact" : undefined })
     .eq("is_visible", true)
     .order("created_at", { ascending: false })
     .range(offset, offset + limit - 1);
@@ -70,4 +101,127 @@ export async function GET(req: NextRequest) {
       },
     }
   );
+}
+
+export async function POST(req: NextRequest) {
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json(
+      { error: "Supabase is not configured." },
+      { status: 503 }
+    );
+  }
+
+  try {
+    const body = (await req.json()) as {
+      guest_name?: string;
+      relation_tag?: string | null;
+      message?: string | null;
+      thumb_storage_key?: string;
+      client_fingerprint?: string | null;
+    };
+
+    const clientIp =
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+    const fp = body.client_fingerprint?.trim().slice(0, 100) || null;
+    const rateKey = fp ? `fp:${fp}` : `ip:${clientIp}`;
+    if (!checkRateLimit(rateKey)) {
+      return NextResponse.json(
+        { error: "กรุณารอสักครู่ก่อนส่งคำอวยพรถัดไป" },
+        { status: 429 }
+      );
+    }
+
+    const guestName = (body.guest_name || "").trim();
+    if (!guestName || guestName.length > MAX_GUEST_NAME_LENGTH) {
+      return NextResponse.json(
+        {
+          error: `กรุณาใส่ชื่อหรือชื่อเล่น (1-${MAX_GUEST_NAME_LENGTH} ตัวอักษร)`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const relationTag = body.relation_tag?.trim() || null;
+    if (relationTag && relationTag.length > MAX_RELATION_TAG_LENGTH) {
+      return NextResponse.json(
+        {
+          error: `ความสัมพันธ์ต้องไม่เกิน ${MAX_RELATION_TAG_LENGTH} ตัวอักษร`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const message = body.message?.trim() || null;
+    if (message && message.length > MAX_MESSAGE_LENGTH) {
+      return NextResponse.json(
+        { error: `คำอวยพรต้องไม่เกิน ${MAX_MESSAGE_LENGTH} ตัวอักษร` },
+        { status: 400 }
+      );
+    }
+
+    const profanityError = validateGuestbookContent({
+      guestName,
+      relationTag,
+      message,
+    });
+    if (profanityError) {
+      return NextResponse.json({ error: profanityError }, { status: 400 });
+    }
+
+    const thumbKey = body.thumb_storage_key?.trim() || "";
+    if (
+      !thumbKey ||
+      !thumbKey.startsWith("thumbs/") ||
+      thumbKey.includes("..")
+    ) {
+      return NextResponse.json(
+        { error: "Invalid thumb_storage_key." },
+        { status: 400 }
+      );
+    }
+
+    if (!isR2Configured()) {
+      return NextResponse.json(
+        { error: "Cloudflare R2 is not configured on the server." },
+        { status: 503 }
+      );
+    }
+
+    const thumbUrl = getR2PublicUrl(thumbKey);
+    const supabase = getSupabaseAdmin();
+
+    const { data, error } = await supabase
+      .from("guestbook_entries")
+      .insert({
+        guest_name: guestName,
+        relation_tag: relationTag,
+        message,
+        thumb_image_url: thumbUrl,
+        thumb_storage_key: thumbKey,
+        client_fingerprint: fp,
+        is_visible: true,
+      })
+      .select()
+      .single();
+
+    if (error || !data) {
+      console.error("[api/entries POST] supabase error:", error);
+      return NextResponse.json(
+        { error: "Failed to save guestbook entry." },
+        { status: 500 }
+      );
+    }
+
+    const uploadToken = createUploadToken(data.id);
+    return NextResponse.json(
+      { entry: data, uploadToken },
+      { status: 201 }
+    );
+  } catch (err) {
+    console.error("[api/entries POST] error:", err);
+    return NextResponse.json(
+      { error: "Internal server error." },
+      { status: 500 }
+    );
+  }
 }

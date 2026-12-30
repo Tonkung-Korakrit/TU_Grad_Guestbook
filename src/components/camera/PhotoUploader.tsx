@@ -43,6 +43,7 @@ import { CongratsPopupTemplate } from "./CongratsPopupTemplate";
 export function PhotoUploader() {
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
+  const uploadSeqRef = useRef(0);
 
   const [rawFile, setRawFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string>("");
@@ -130,6 +131,7 @@ export function PhotoUploader() {
   };
 
   const resetForm = () => {
+    uploadSeqRef.current += 1;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setRawFile(null);
     setPreviewUrl("");
@@ -187,6 +189,8 @@ export function PhotoUploader() {
       return;
     }
 
+    const currentUploadSeq = ++uploadSeqRef.current;
+
     setUploading(true);
     setStage1Progress(5);
     setStage2Progress(0);
@@ -206,21 +210,30 @@ export function PhotoUploader() {
           clientFingerprint: getClientFingerprint(),
         },
         {
-          onStage1Progress: (pct) => setStage1Progress(pct),
+          onStage1Progress: (pct) => {
+            if (uploadSeqRef.current === currentUploadSeq) setStage1Progress(pct);
+          },
           onStage1Complete: (entry) => {
             recordUploadTimestamp();
             setMyLatestEntryId(entry.id);
             setCooldownSec(10);
-            setPublishedEntry(entry);
+            if (uploadSeqRef.current === currentUploadSeq) {
+              setPublishedEntry(entry);
+            }
           },
-          onStage2Progress: (pct) => setStage2Progress(pct),
+          onStage2Progress: (pct) => {
+            if (uploadSeqRef.current === currentUploadSeq) setStage2Progress(pct);
+          },
           onStage2Complete: (originalUrl) => {
+            if (uploadSeqRef.current !== currentUploadSeq) return;
             setStage2Done(true);
             setPublishedEntry((prev) =>
               prev ? { ...prev, original_image_url: originalUrl } : prev
             );
           },
-          onStatusText: (txt) => setStatusText(txt),
+          onStatusText: (txt) => {
+            if (uploadSeqRef.current === currentUploadSeq) setStatusText(txt);
+          },
         }
       );
 

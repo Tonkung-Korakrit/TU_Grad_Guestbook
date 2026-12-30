@@ -7,7 +7,7 @@
     "build": "next build --webpack",
     "start": "next start",
     "lint": "eslint",
-    "prod": "next build --webpack & npm start"
+    "prod": "next build --webpack && npm start"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1192.0",
