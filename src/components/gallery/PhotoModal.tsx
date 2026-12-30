@@ -22,6 +22,10 @@ import { retryFetch } from "@/lib/retryFetch";
 import { getClientFingerprint } from "@/lib/clientFingerprint";
 import { getPendingUploads } from "@/lib/offlineQueue";
 import { getEntryMediaItems } from "@/lib/mediaHelpers";
+import {
+  formatRelationTagDisplay,
+  getRelationBadgeColorClass,
+} from "@/lib/relationHelpers";
 import { ZoomableImageViewport } from "@/components/ui/ZoomableImageViewer";
 import { AnimalAvatar } from "@/components/ui/AnimalAvatar";
 import { FloatingGlassChat } from "./FloatingGlassChat";
@@ -204,8 +208,12 @@ export function PhotoModal({
                   {entry.guest_name}
                 </h2>
                 {entry.relation_tag && (
-                  <span className="shrink-0 max-w-[110px] sm:max-w-[160px] truncate font-mono text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-emerald-300">
-                    {entry.relation_tag}
+                  <span
+                    className={`shrink-0 max-w-[125px] sm:max-w-[175px] truncate font-mono text-[10px] px-2 py-0.5 rounded-full ${getRelationBadgeColorClass(
+                      entry.relation_tag
+                    )}`}
+                  >
+                    {formatRelationTagDisplay(entry.relation_tag)}
                   </span>
                 )}
               </div>

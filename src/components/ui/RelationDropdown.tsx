@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 
+import { formatRelationTagDisplay, isSpecialPinkTag } from "@/lib/relationHelpers";
+
 interface RelationDropdownProps {
   options: string[];
   value: string;
@@ -45,7 +47,12 @@ export function RelationDropdown({
     };
   }, [open]);
 
-  const displayLabel = value === "Other" ? "Other (ระบุเอง)" : value;
+  const displayLabel =
+    value === "Other"
+      ? "Other (ระบุเอง)"
+      : value
+      ? formatRelationTagDisplay(value)
+      : "";
 
   return (
     <div ref={containerRef} className="relative">
@@ -63,7 +70,11 @@ export function RelationDropdown({
       >
         <span className="flex items-center gap-2 min-w-0">
           {/* <Tag className="w-4 h-4 text-emerald-400 shrink-0" /> */}
-          <span className="font-mono text-xs sm:text-sm truncate text-slate-100">
+          <span
+            className={`font-mono text-xs sm:text-sm truncate ${
+              isSpecialPinkTag(value) ? "text-pink-300" : "text-slate-100"
+            }`}
+          >
             {displayLabel || "เลือกความสัมพันธ์"}
           </span>
         </span>
@@ -83,7 +94,10 @@ export function RelationDropdown({
             {options.map((option) => {
               const selected = option === value;
               const label =
-                option === "Other" ? "Other (ระบุเอง)" : option;
+                option === "Other"
+                  ? "Other (ระบุเอง)"
+                  : formatRelationTagDisplay(option);
+              const isPink = isSpecialPinkTag(option);
               return (
                 <button
                   key={option}
@@ -96,7 +110,11 @@ export function RelationDropdown({
                   }}
                   className={`w-full rounded-xl px-3 py-2 text-left text-xs sm:text-sm font-mono flex items-center justify-between gap-2 transition ${
                     selected
-                      ? "bg-emerald-500/15 text-emerald-300 font-semibold"
+                      ? isPink
+                        ? "bg-pink-500/20 text-pink-300 font-semibold"
+                        : "bg-emerald-500/15 text-emerald-300 font-semibold"
+                      : isPink
+                      ? "text-pink-300 hover:bg-pink-500/10"
                       : "text-slate-200 hover:bg-white/[0.06] hover:text-white"
                   }`}
                 >

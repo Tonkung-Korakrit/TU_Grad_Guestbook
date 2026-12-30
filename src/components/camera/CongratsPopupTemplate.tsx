@@ -16,6 +16,10 @@ import { shareGuestbookEntry } from "@/lib/shareHelper";
 import { SafeImage } from "@/components/ui/SafeImage";
 import { formatSmartWrap } from "@/lib/smartWrap";
 import { getEntryMediaItems } from "@/lib/mediaHelpers";
+import {
+  formatRelationTagDisplay,
+  isSpecialPinkTag,
+} from "@/lib/relationHelpers";
 
 interface CongratsPopupTemplateProps {
   entry: GuestbookEntry;
@@ -95,8 +99,14 @@ export function CongratsPopupTemplate({
                   {entry.guest_name}
                 </p>
                 {entry.relation_tag && (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-slate-700/80 shrink-0">
-                    {entry.relation_tag}
+                  <span
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded border shrink-0 ${
+                      isSpecialPinkTag(entry.relation_tag)
+                        ? "bg-pink-500/20 text-pink-300 border-pink-400/45"
+                        : "bg-slate-900/90 text-slate-300 border-slate-700/80"
+                    }`}
+                  >
+                    {formatRelationTagDisplay(entry.relation_tag)}
                   </span>
                 )}
               </div>
