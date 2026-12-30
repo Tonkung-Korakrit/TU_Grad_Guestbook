@@ -37,10 +37,15 @@ import {
   setPendingPickedFiles,
 } from "@/lib/pendingFileStore";
 import { getEntryMediaItems } from "@/lib/mediaHelpers";
+import {
+  formatRelationTagDisplay,
+  getRelationBadgeColorClass,
+} from "@/lib/relationHelpers";
 import { RELATION_TAGS, type GuestbookEntry } from "@/types/database";
 import { PhotoModal, formatThaiDateTime } from "./PhotoModal";
 import { LiveUploadToast } from "./LiveUploadToast";
 import { HomeGallerySkeleton } from "./HomeGallerySkeleton";
+import { InAppCameraModal } from "@/components/camera/InAppCameraModal";
 import { SafeImage } from "@/components/ui/SafeImage";
 import { AnimalAvatar } from "@/components/ui/AnimalAvatar";
 import { formatSmartWrap } from "@/lib/smartWrap";
@@ -74,6 +79,7 @@ export function PhotoGrid({
   const sheetTouchStartYRef = useRef<number | null>(null);
   const [showPickSheet, setShowPickSheet] = useState(false);
   const [sheetDragY, setSheetDragY] = useState(0);
+  const [showCameraModal, setShowCameraModal] = useState(false);
 
   const handleQuickPickFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []).slice(0, MAX_BATCH_PHOTOS);
@@ -815,47 +821,74 @@ export function PhotoGrid({
         className="hidden"
       />
 
-      {showPickSheet && (
+      <div
+        aria-hidden={!showPickSheet}
+        onClick={() => {
+          if (!showPickSheet) return;
+          setSheetDragY(0);
+          setShowPickSheet(false);
+        }}
+        className={`fixed inset-0 z-40 overscroll-none flex items-end justify-center px-3 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-6 transition-colors duration-300 ease-out ${
+          showPickSheet
+            ? "bg-black/25 pointer-events-auto"
+            : "bg-black/0 pointer-events-none"
+        }`}
+      >
         <div
-          onClick={() => {
-            setSheetDragY(0);
-            setShowPickSheet(false);
+          onClick={(e) => e.stopPropagation()}
+          onTouchStart={(e) => {
+            if (!showPickSheet || e.touches.length !== 1) return;
+            sheetTouchStartYRef.current = e.touches[0].clientY;
           }}
-          className="fixed inset-0 z-40 bg-black/25 flex items-end justify-center px-3 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-6"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            onTouchStart={(e) => {
-              if (e.touches.length !== 1) return;
-              sheetTouchStartYRef.current = e.touches[0].clientY;
-            }}
-            onTouchMove={(e) => {
-              if (sheetTouchStartYRef.current === null || e.touches.length !== 1) {
-                return;
-              }
-              const dy = e.touches[0].clientY - sheetTouchStartYRef.current;
-              if (dy > 0) setSheetDragY(dy);
-            }}
-            onTouchEnd={() => {
-              if (sheetDragY > 42) {
-                setShowPickSheet(false);
-              }
-              sheetTouchStartYRef.current = null;
-              setSheetDragY(0);
-            }}
-            style={
-              sheetDragY > 0
-                ? { transform: `translateY(${sheetDragY}px)` }
-                : undefined
+          onTouchMove={(e) => {
+            if (
+              !showPickSheet ||
+              sheetTouchStartYRef.current === null ||
+              e.touches.length !== 1
+            ) {
+              return;
             }
-            className="w-full max-w-sm transition-transform duration-150"
-          >
-            <div className="rounded-2xl bg-[#0d1422] ring-1 ring-white/15 border-t border-white/25 shadow-[0_14px_40px_rgba(0,0,0,0.85)] overflow-hidden animate-slide-up">
+            const dy = e.touches[0].clientY - sheetTouchStartYRef.current;
+            if (dy > 0) setSheetDragY(dy);
+          }}
+          onTouchEnd={(e) => {
+            if (!showPickSheet) return;
+            const startY = sheetTouchStartYRef.current;
+            const endY = e.changedTouches[0]?.clientY;
+            const dy =
+              startY !== null && endY !== undefined ? endY - startY : sheetDragY;
+            if (dy > 28) {
+              setShowPickSheet(false);
+            }
+            sheetTouchStartYRef.current = null;
+            setSheetDragY(0);
+          }}
+          onTouchCancel={() => {
+            sheetTouchStartYRef.current = null;
+            setSheetDragY(0);
+          }}
+          style={
+            showPickSheet && sheetDragY > 0
+              ? { transform: `translateY(${sheetDragY}px)` }
+              : undefined
+          }
+          className={`w-full max-w-sm touch-none select-none ${
+            sheetDragY > 0
+              ? ""
+              : "transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+          } ${
+            showPickSheet
+              ? "translate-y-0 opacity-100"
+              : "translate-y-[calc(100%+6rem)] opacity-0"
+          }`}
+        >
+          <div className="rounded-2xl bg-[#0d1422] ring-1 ring-white/15 border-t border-white/25 shadow-[0_14px_40px_rgba(0,0,0,0.85)] overflow-hidden">
             {/* Top drag handle + X close */}
             <div className="relative flex items-center justify-center pt-2 pb-1 px-3 touch-none">
               <div className="w-10 h-1 rounded-full bg-white/25" />
               <button
                 type="button"
+                tabIndex={showPickSheet ? 0 : -1}
                 onClick={() => {
                   setSheetDragY(0);
                   setShowPickSheet(false);
@@ -871,10 +904,11 @@ export function PhotoGrid({
             <div className="grid grid-cols-2 divide-x divide-white/10 border-t border-white/[0.06]">
               <button
                 type="button"
+                tabIndex={showPickSheet ? 0 : -1}
                 onClick={() => {
                   setSheetDragY(0);
                   setShowPickSheet(false);
-                  quickCameraInputRef.current?.click();
+                  setShowCameraModal(true);
                 }}
                 className="flex items-center justify-center gap-2 py-3.5 px-3 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/10 active:scale-[0.98] transition"
               >
@@ -884,6 +918,7 @@ export function PhotoGrid({
 
               <button
                 type="button"
+                tabIndex={showPickSheet ? 0 : -1}
                 onClick={() => {
                   setSheetDragY(0);
                   setShowPickSheet(false);
@@ -895,9 +930,20 @@ export function PhotoGrid({
                 <span>เลือกรูป</span>
               </button>
             </div>
-            </div>
           </div>
         </div>
+      </div>
+
+      {showCameraModal && (
+        <InAppCameraModal
+          onCapture={(file) => {
+            setShowCameraModal(false);
+            setPendingPickedFiles([file]);
+            router.push("/upload");
+          }}
+          onClose={() => setShowCameraModal(false)}
+          onFallbackNativeCamera={() => quickCameraInputRef.current?.click()}
+        />
       )}
     </>
   );
@@ -1016,8 +1062,12 @@ export function PhotoGrid({
                     </span>
                   )}
                   {current.relation_tag && (
-                    <span className="shrink-0 max-w-[90px] min-[380px]:max-w-[130px] truncate font-mono text-[10px] px-1.5 min-[360px]:px-2 py-0.5 rounded-full bg-white/10 text-emerald-300">
-                      {current.relation_tag}
+                    <span
+                      className={`shrink-0 max-w-[110px] min-[380px]:max-w-[150px] truncate font-mono text-[10px] px-1.5 min-[360px]:px-2 py-0.5 rounded-full ${getRelationBadgeColorClass(
+                        current.relation_tag
+                      )}`}
+                    >
+                      {formatRelationTagDisplay(current.relation_tag)}
                     </span>
                   )}
                 </div>
@@ -1545,8 +1595,14 @@ export function PhotoGrid({
                               {(entry.relation_tag || entry.message) && (
                                 <div className="flex items-center gap-1.5 min-w-0">
                                   {entry.relation_tag && (
-                                    <span className="shrink-0 max-w-[85px] truncate rounded-full bg-white/[0.08] px-1.5 py-0.5 font-mono text-[9px] text-emerald-300">
-                                      {entry.relation_tag}
+                                    <span
+                                      className={`shrink-0 max-w-[100px] truncate rounded-full px-1.5 py-0.5 font-mono text-[9px] ${getRelationBadgeColorClass(
+                                        entry.relation_tag
+                                      )}`}
+                                    >
+                                      {formatRelationTagDisplay(
+                                        entry.relation_tag
+                                      )}
                                     </span>
                                   )}
                                   {entry.message && (
