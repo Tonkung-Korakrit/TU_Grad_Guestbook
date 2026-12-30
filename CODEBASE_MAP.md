@@ -38,6 +38,8 @@
 | `src/app/api/presign/route.ts` | `POST` | สร้าง R2 Presigned `PUT` URL (หมดอายุ 300 วิ) สำหรับ `stage: "thumb"` (max 1.5 MB) และ `stage: "original"` (max 12 MB); ตรวจคำหยาบด้วย `validateGuestbookContent` เมื่อ `stage === "thumb"` และมี `guestName` |
 | `src/app/api/entries/complete-original/route.ts` | `POST` | ตรวจ `uploadToken` แล้วรับ `{ entryId, originalStorageKey }` (ต้องขึ้นต้นด้วย `originals/`) เพื่ออัปเดต `original_image_url` และ `original_storage_key` ลง Supabase ผ่าน `getSupabaseAdmin()` |
 | `src/app/api/download/route.ts` | `GET` | Proxy ดาวน์โหลดรูปจาก `R2_PUBLIC_URL` โดยใส่ header `Content-Disposition: attachment` เพื่อเลี่ยงปัญหา CORS บนมือถือ/เบราว์เซอร์ |
+| `src/app/api/relation-tags/route.ts` | `GET` | ดึงแท็กความสัมพันธ์ที่ใช้งานได้ (รวมค่าพื้นฐาน `RELATION_TAGS` + แท็กจาก `guestbook_relation_tags` ที่ `is_active = true`) |
+| `src/app/api/admin/relation-tags/route.ts` | `GET`, `POST`, `PATCH`, `DELETE` | จัดการแท็กความสัมพันธ์เพิ่มเติมจากหน้า `/admin` (เพิ่ม / เปิด-ปิด / ลบ) |
 | `src/app/api/admin/session/route.ts` | `GET`, `POST`, `DELETE` | ตรวจสอบ/สร้าง/ลบ HttpOnly Cookie session (`grad_admin_session`) สำหรับหน้า `/admin` |
 | `src/app/api/admin/moderate/route.ts` | `GET`, `POST`, `PATCH`, `DELETE` | ตรวจสิทธิ์ด้วย HttpOnly Cookie หรือ `x-admin-password` (`isAdminRequestAuthorized`); `GET` รองรับ `offset`/`limit` (สูงสุด 500), `POST` สร้างใหม่, `PATCH` แก้ไข/ซ่อน-แสดง, `DELETE` ลบใน DB และลบไฟล์บน R2 (`deleteR2Object`) |
 
@@ -65,6 +67,7 @@
 - `src/components/ui/NetworkStatusBanner.tsx` — ตรวจจับ Offline / เน็ตช้า (`2g`, `3g`, `slow-2g`) และนับคิวใน IndexedDB เพื่อ Sync อัตโนมัติเมื่อกลับมาออนไลน์
 - `src/components/ui/SafeImage.tsx` — `<img>` wrapper ที่สลับไปใช้ `FALLBACK_IMAGE_SRC` (`/images/fallback-photo.jpg`) เมื่อโหลดรูปไม่สำเร็จ
 - `src/components/ui/AnimalAvatar.tsx` — Avatar SVG รูปสัตว์น่ารัก 12 แบบ สุ่มแบบคงที่จาก `seed` (`entry.id`) ใช้ใน Header การ์ดและ Modal
+- `src/components/ui/RelationDropdown.tsx` — Custom Dropdown ตามธีมของเว็บสำหรับเลือกแท็กความสัมพันธ์ใน `/upload`
 - `src/components/ui/LimitedFields.tsx` — `LimitedInput` และ `LimitedTextarea` ที่จัดการ `compositionstart`/`compositionend` ให้พิมพ์ภาษาไทยบน Android IME ได้โดยไม่ล้างข้อความเมื่อเกิน `maxLength`
 - `src/components/ui/ZoomableImageViewer.tsx` — `ZoomableImageViewport` และ `FullscreenImageModal` รองรับ Pinch-to-zoom, Double-tap, Scroll wheel, และ Drag/Pan (1x–4x)
 
@@ -72,11 +75,12 @@
 
 | ไฟล์ | หน้าที่ / Exports หลัก |
 | :--- | :--- |
-| `src/types/database.ts` | `GuestbookEntry`, `NewGuestbookEntry`, `MAX_GUEST_NAME_LENGTH` (40), `MAX_RELATION_TAG_LENGTH` (30), `MAX_MESSAGE_LENGTH` (150), `RELATION_TAGS` |
+| `src/types/database.ts` | `GuestbookMediaItem`, `GuestbookEntry`, `NewGuestbookEntry`, `MAX_GUEST_NAME_LENGTH` (40), `MAX_RELATION_TAG_LENGTH` (30), `MAX_MESSAGE_LENGTH` (150), `RELATION_TAGS` |
 | `src/lib/supabase.ts` | `isSupabaseConfigured()`, `getSupabaseClient()` (browser singleton + Realtime), `getSupabaseAdmin()` (ใช้ `SUPABASE_SERVICE_ROLE_KEY`) |
 | `src/lib/r2.ts` | `isR2Configured()`, `getR2Client()`, `getR2BucketName()`, `getR2PublicUrl()`, `deleteR2Object()` |
 | `src/lib/imageProcessor.ts` | `processDualImage()` (Thumbnail max 1000px WebP/JPEG <= ~350KB + Original max 4000px JPEG/PNG <= 2.5MB, คง orientation อัตโนมัติ), `formatBytes()`, `triggerDownload()` |
-| `src/lib/uploadPipeline.ts` | `executeTwoStageUpload()`, `runStage2OriginalUpload()`, `flushOfflineQueue()` |
+| `src/lib/uploadPipeline.ts` | `executeTwoStageUpload()`, `runStage2OriginalUpload()`, `runStage2AlbumOriginals()`, `flushOfflineQueue()` |
+| `src/lib/mediaHelpers.ts` | `getEntryMediaItems()` (แปลง `media_items` JSONB หรือ fallback รูปเดี่ยวเป็น array ของอัลบั้ม) |
 | `src/lib/offlineQueue.ts` | IndexedDB (`grad_guestbook_offline_db` / `pending_uploads`): `enqueuePendingUpload()`, `getPendingUploads()`, `removePendingUpload()` |
 | `src/lib/retryFetch.ts` | `retryFetch()` (timeout + exponential backoff), `uploadWithProgress()` (XHR `PUT` พร้อม progress % และ retry) |
 | `src/lib/profanityFilter.ts` | `containsProfanity()`, `validateGuestbookContent()` (กรองคำหยาบไทย/อังกฤษ + leet-speak + zero-width char) |
@@ -87,10 +91,11 @@
 | `src/lib/adminAuth.ts` | `verifyAdminPassword()`, `createAdminSessionToken()`, `verifyAdminSessionToken()`, `isAdminRequestAuthorized()` |
 | `src/lib/zipBuilder.ts` | `buildZipBlob()` (สร้างไฟล์ `.zip` แบบ STORE พร้อม UTF-8 filenames สำหรับ Export ใน `/admin`) |
 | `src/lib/avatarSeed.ts` | `hashAvatarSeed()`, `resolveEntryAuthorAvatarSeed()` (แฮช `client_fingerprint` เป็น `author_avatar_seed` ฝั่ง Server โดยไม่เปิดเผย Token ดิบ) |
+| `src/lib/pendingFileStore.ts` | `MAX_BATCH_PHOTOS` (5), `setPendingPickedFiles()`, `consumePendingPickedFiles()` (ส่งต่อไฟล์ที่เลือกจากปุ่มกล้องหน้า `/` เข้า `/upload` ในคลิกเดียว รองรับสูงสุด 5 รูป) |
 
 ### 2.5 Database & Config
 
-- `supabase/schema.sql` — ตาราง `guestbook_entries` และ `guestbook_replies`, Index, RPC `increment_like` / `decrement_like`, RLS policies, และ Supabase Realtime publication สำหรับทั้ง 2 ตาราง
+- `supabase/schema.sql` — ตาราง `guestbook_entries` (รองรับ `media_items JSONB` สำหรับโพสต์แบบอัลบั้ม 1–5 รูป), `guestbook_replies`, และ `guestbook_relation_tags`, Index, RPC `increment_like` / `decrement_like`, RLS policies, และ Supabase Realtime publication
 - `next.config.ts` — ตั้งค่า `@ducanh2912/next-pwa` (ปิดใน dev, cache รูป `StaleWhileRevalidate` 120 รูป / 7 วัน), `images: { unoptimized: true }`
 - `public/manifest.json` — PWA manifest (`GradBook`, standalone, `#090d16`)
 
