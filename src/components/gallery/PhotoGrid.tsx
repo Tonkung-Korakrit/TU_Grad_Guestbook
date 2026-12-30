@@ -71,7 +71,9 @@ export function PhotoGrid({
   const initialPhotoId = searchParams.get("photo");
   const quickCameraInputRef = useRef<HTMLInputElement>(null);
   const quickGalleryInputRef = useRef<HTMLInputElement>(null);
+  const sheetTouchStartYRef = useRef<number | null>(null);
   const [showPickSheet, setShowPickSheet] = useState(false);
+  const [sheetDragY, setSheetDragY] = useState(0);
 
   const handleQuickPickFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []).slice(0, MAX_BATCH_PHOTOS);
@@ -800,7 +802,7 @@ export function PhotoGrid({
         ref={quickCameraInputRef}
         type="file"
         accept="image/*"
-        capture="environment"
+        capture="user"
         onChange={handleQuickPickFile}
         className="hidden"
       />
@@ -815,85 +817,85 @@ export function PhotoGrid({
 
       {showPickSheet && (
         <div
-          onClick={() => setShowPickSheet(false)}
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+          onClick={() => {
+            setSheetDragY(0);
+            setShowPickSheet(false);
+          }}
+          className="fixed inset-0 z-40 bg-black/25 flex items-end justify-center px-3 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-6"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl bg-[#0d1422] ring-1 ring-white/15 border-t border-white/25 p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:pb-5 shadow-[0_-18px_50px_rgba(0,0,0,0.9)] space-y-4 animate-slide-up"
+            onTouchStart={(e) => {
+              if (e.touches.length !== 1) return;
+              sheetTouchStartYRef.current = e.touches[0].clientY;
+            }}
+            onTouchMove={(e) => {
+              if (sheetTouchStartYRef.current === null || e.touches.length !== 1) {
+                return;
+              }
+              const dy = e.touches[0].clientY - sheetTouchStartYRef.current;
+              if (dy > 0) setSheetDragY(dy);
+            }}
+            onTouchEnd={() => {
+              if (sheetDragY > 42) {
+                setShowPickSheet(false);
+              }
+              sheetTouchStartYRef.current = null;
+              setSheetDragY(0);
+            }}
+            style={
+              sheetDragY > 0
+                ? { transform: `translateY(${sheetDragY}px)` }
+                : undefined
+            }
+            className="w-full max-w-sm transition-transform duration-150"
           >
-            <div className="w-10 h-1 rounded-full bg-white/20 mx-auto sm:hidden" />
-
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm sm:text-base font-bold text-white">
-                  เพิ่มรูปภาพความทรงจำ
-                </h3>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  ถ่ายสดหรือเลือกจากคลังได้สูงสุด {MAX_BATCH_PHOTOS} รูป
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowPickSheet(false)}
-                aria-label="ปิดเมนู"
-                className="p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-2.5">
+            <div className="rounded-2xl bg-[#0d1422] ring-1 ring-white/15 border-t border-white/25 shadow-[0_14px_40px_rgba(0,0,0,0.85)] overflow-hidden animate-slide-up">
+            {/* Top drag handle + X close */}
+            <div className="relative flex items-center justify-center pt-2 pb-1 px-3 touch-none">
+              <div className="w-10 h-1 rounded-full bg-white/25" />
               <button
                 type="button"
                 onClick={() => {
+                  setSheetDragY(0);
+                  setShowPickSheet(false);
+                }}
+                aria-label="ปิดเมนู"
+                className="absolute right-2 top-1.5 p-1 rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Compact 2-column row: ถ่ายรูป | เลือกรูป */}
+            <div className="grid grid-cols-2 divide-x divide-white/10 border-t border-white/[0.06]">
+              <button
+                type="button"
+                onClick={() => {
+                  setSheetDragY(0);
                   setShowPickSheet(false);
                   quickCameraInputRef.current?.click();
                 }}
-                className="w-full flex items-center gap-3.5 rounded-2xl bg-gradient-to-r from-emerald-500/15 to-teal-500/10 hover:from-emerald-500/25 hover:to-teal-500/20 border border-emerald-400/40 px-4 py-3.5 text-left active:scale-[0.98] transition"
+                className="flex items-center justify-center gap-2 py-3.5 px-3 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/10 active:scale-[0.98] transition"
               >
-                <span className="w-10 h-10 rounded-full bg-gradient-to-br from-emerald-400 to-teal-500 text-slate-950 flex items-center justify-center shrink-0 shadow-md shadow-emerald-500/25">
-                  <Camera className="w-5 h-5" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold text-white">
-                    ถ่ายรูปจากกล้อง
-                  </p>
-                  <p className="text-[11px] text-emerald-300/85">
-                    เปิดกล้องถ่ายภาพสดทันที
-                  </p>
-                </div>
+                <Camera className="w-4 h-4 shrink-0" />
+                <span>ถ่ายรูป</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => {
+                  setSheetDragY(0);
                   setShowPickSheet(false);
                   quickGalleryInputRef.current?.click();
                 }}
-                className="w-full flex items-center gap-3.5 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 hover:border-cyan-400/40 px-4 py-3.5 text-left active:scale-[0.98] transition"
+                className="flex items-center justify-center gap-2 py-3.5 px-3 text-sm font-semibold text-cyan-300 hover:bg-cyan-500/10 active:scale-[0.98] transition"
               >
-                <span className="w-10 h-10 rounded-full bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 flex items-center justify-center shrink-0">
-                  <ImagePlus className="w-5 h-5" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold text-white">
-                    เลือกรูปจากคลังภาพ
-                  </p>
-                  <p className="text-[11px] text-slate-400">
-                    เลือกได้ 1–{MAX_BATCH_PHOTOS} รูปต่อโพสต์
-                  </p>
-                </div>
+                <ImagePlus className="w-4 h-4 shrink-0" />
+                <span>เลือกรูป</span>
               </button>
             </div>
-
-            <button
-              type="button"
-              onClick={() => setShowPickSheet(false)}
-              className="w-full rounded-2xl border border-white/10 hover:bg-white/[0.04] py-2.5 text-xs font-medium text-slate-300 transition"
-            >
-              ยกเลิก
-            </button>
+            </div>
           </div>
         </div>
       )}
