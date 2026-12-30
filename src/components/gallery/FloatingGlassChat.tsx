@@ -412,8 +412,22 @@ export function FloatingGlassChat({
         className="pointer-events-auto max-h-[54%] overflow-y-auto overscroll-contain touch-pan-y px-3 py-2 space-y-2.5"
       >
         {loading ? (
-          <div className="flex justify-center py-4">
-            <Loader2 className="w-4 h-4 animate-spin text-slate-300" />
+          <div className="space-y-2.5 py-2">
+            {/* Incoming glass bubble skeleton */}
+            <div className="flex items-end gap-2">
+              <div className="w-6 h-6 rounded-full bg-white/15 animate-pulse shrink-0" />
+              <div className="w-48 rounded-2xl rounded-bl-sm bg-slate-950/65 ring-1 ring-white/10 px-3.5 py-2.5 space-y-1.5 backdrop-blur-md">
+                <div className="h-2 w-16 rounded-full bg-white/20 animate-pulse" />
+                <div className="h-2.5 w-full rounded-full bg-white/15 animate-pulse" />
+              </div>
+            </div>
+            {/* Outgoing glass bubble skeleton */}
+            <div className="flex items-end justify-end gap-2">
+              <div className="w-40 rounded-2xl rounded-br-sm bg-slate-900/65 ring-1 ring-cyan-400/20 px-3.5 py-2.5 space-y-1.5 backdrop-blur-md">
+                <div className="h-2 w-12 rounded-full bg-cyan-300/25 animate-pulse ml-auto" />
+                <div className="h-2.5 w-full rounded-full bg-white/15 animate-pulse" />
+              </div>
+            </div>
           </div>
         ) : (
           <>
@@ -488,9 +502,13 @@ export function FloatingGlassChat({
                       disabled={deletingId === reply.id}
                       onClick={() => void handleDeleteReply(reply.id)}
                       aria-label="ลบข้อความ"
-                      className="p-1 rounded-full text-slate-400 hover:text-rose-400 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition"
+                      className="p-1 rounded-full text-slate-400 hover:text-rose-400 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition disabled:opacity-100"
                     >
-                      <Trash2 className="w-3 h-3" />
+                      {deletingId === reply.id ? (
+                        <Loader2 className="w-3 h-3 animate-spin text-rose-400" />
+                      ) : (
+                        <Trash2 className="w-3 h-3" />
+                      )}
                     </button>
                   )}
 
@@ -554,9 +572,13 @@ export function FloatingGlassChat({
                       disabled={deletingId === reply.id}
                       onClick={() => void handleDeleteReply(reply.id)}
                       aria-label="ลบข้อความ"
-                      className="p-1 rounded-full text-slate-400 hover:text-rose-400 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition"
+                      className="p-1 rounded-full text-slate-400 hover:text-rose-400 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition disabled:opacity-100"
                     >
-                      <Trash2 className="w-3 h-3" />
+                      {deletingId === reply.id ? (
+                        <Loader2 className="w-3 h-3 animate-spin text-rose-400" />
+                      ) : (
+                        <Trash2 className="w-3 h-3" />
+                      )}
                     </button>
                   )}
                 </div>
