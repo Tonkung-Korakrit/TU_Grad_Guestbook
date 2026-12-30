@@ -193,50 +193,100 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function isIOSDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return (
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+  );
+}
+
+function resolveFilenameWithMime(filename: string, mimeType: string): string {
+  if (!mimeType.startsWith("image/")) return filename;
+  const ext =
+    mimeType === "image/webp"
+      ? "webp"
+      : mimeType === "image/png"
+      ? "png"
+      : mimeType === "image/heic"
+      ? "heic"
+      : mimeType === "image/heif"
+      ? "heif"
+      : "jpg";
+  if (/\.[a-z0-9]+$/i.test(filename)) {
+    return filename.replace(/\.[a-z0-9]+$/i, `.${ext}`);
+  }
+  return `${filename}.${ext}`;
+}
+
+async function saveBlobOnBrowser(blob: Blob, filename: string): Promise<void> {
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+}
+
 /**
  * Triggers a local file download from a Blob, File, or remote URL.
+ * On iOS, prefers the native Share Sheet (`navigator.share` with File) so users
+ * can tap "Save Image" directly into the iOS Photos gallery instead of Files.
  */
 export async function triggerDownload(
   source: Blob | string,
   filename: string
 ): Promise<void> {
+  const ios = isIOSDevice();
+
   if (typeof source !== "string") {
-    const objectUrl = URL.createObjectURL(source);
-    const link = document.createElement("a");
-    link.href = objectUrl;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+    const resolvedName = resolveFilenameWithMime(filename, source.type || "");
+    const isImage =
+      source.type.startsWith("image/") ||
+      /\.(jpe?g|png|webp|heic|heif)$/i.test(resolvedName);
+
+    if (ios && isImage && typeof navigator !== "undefined" && "share" in navigator) {
+      const file = new File([source], resolvedName, {
+        type: source.type || "image/jpeg",
+      });
+      if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: resolvedName });
+          return;
+        } catch (err) {
+          if ((err as { name?: string })?.name === "AbortError") {
+            return;
+          }
+          // Fall through to browser download if share sheet fails or gesture expired
+        }
+      }
+    }
+
+    await saveBlobOnBrowser(source, resolvedName);
     return;
   }
 
-  // Local public image (e.g. /images/fallback-photo.jpg)
-  if (source.startsWith("/")) {
-    const link = document.createElement("a");
-    link.href = source;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    return;
-  }
-
-  // Proxy remote R2 URL through same-origin /api/download with Content-Disposition: attachment
-  // so every browser (iOS, Android, PC) downloads immediately on first tap without CORS failure.
-  const proxyUrl = `/api/download?url=${encodeURIComponent(
-    source
-  )}&name=${encodeURIComponent(filename)}`;
+  // Local public image (e.g. /images/fallback-photo.jpg) or remote R2 URL via /api/download
+  const fetchUrl = source.startsWith("/")
+    ? source
+    : `/api/download?url=${encodeURIComponent(
+        source
+      )}&name=${encodeURIComponent(filename)}`;
 
   try {
-    const response = await fetch(proxyUrl);
-    if (!response.ok) throw new Error("Proxy download failed");
+    const response = await fetch(fetchUrl);
+    if (!response.ok) throw new Error("Download fetch failed");
     const blob = await response.blob();
     await triggerDownload(blob, filename);
   } catch {
+    if (ios && !source.startsWith("/")) {
+      window.location.assign(fetchUrl);
+      return;
+    }
     const link = document.createElement("a");
-    link.href = proxyUrl;
+    link.href = fetchUrl;
     link.download = filename;
     document.body.appendChild(link);
     link.click();

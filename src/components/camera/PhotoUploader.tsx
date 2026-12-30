@@ -27,6 +27,7 @@ import {
   DualProcessedImages,
   formatBytes,
   processDualImage,
+  triggerDownload,
 } from "@/lib/imageProcessor";
 import {
   getClientFingerprint,
@@ -268,14 +269,9 @@ export function PhotoUploader() {
     }
   };
 
-  const handleSaveOriginalLocally = (item: QueuedPhotoItem) => {
-    const link = document.createElement("a");
-    link.href = item.previewUrl;
+  const handleSaveOriginalLocally = async (item: QueuedPhotoItem) => {
     const ext = item.rawFile.name.split(".").pop() || "jpg";
-    link.download = `grad-congrats-${Date.now()}.${ext}`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+    await triggerDownload(item.rawFile, `grad-congrats-${Date.now()}.${ext}`);
     setPhotos((prev) =>
       prev.map((p) => (p.id === item.id ? { ...p, savedLocally: true } : p))
     );
