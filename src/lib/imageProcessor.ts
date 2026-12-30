@@ -8,33 +8,56 @@ export interface DualProcessedImages {
   originalSize: number;
 }
 
-const MAX_CANVAS_PIXELS = 12_000_000; // Stay safely under iOS Safari's 16.7M pixel canvas limit
+const MAX_CANVAS_PIXELS = 8_000_000; // Stay safely under mobile Safari/Android canvas memory limits
 
-function loadImageElement(file: File): Promise<{
-  img: HTMLImageElement;
+type DrawableImageSource = {
+  source: CanvasImageSource;
+  width: number;
+  height: number;
   cleanup: () => void;
-}> {
-  return new Promise((resolve, reject) => {
-    const objectUrl = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = async () => {
-      try {
-        if (typeof img.decode === "function") {
-          await img.decode().catch(() => {});
+};
+
+async function loadDrawableImage(file: File): Promise<DrawableImageSource> {
+  try {
+    return await new Promise<DrawableImageSource>((resolve, reject) => {
+      const objectUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = async () => {
+        try {
+          if (typeof img.decode === "function") {
+            await img.decode().catch(() => {});
+          }
+        } finally {
+          resolve({
+            source: img,
+            width: img.naturalWidth || img.width,
+            height: img.naturalHeight || img.height,
+            cleanup: () => URL.revokeObjectURL(objectUrl),
+          });
         }
-      } finally {
-        resolve({
-          img,
-          cleanup: () => URL.revokeObjectURL(objectUrl),
-        });
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error("Failed to decode image via <img>"));
+      };
+      img.src = objectUrl;
+    });
+  } catch (imgErr) {
+    if (typeof createImageBitmap === "function") {
+      try {
+        const bitmap = await createImageBitmap(file);
+        return {
+          source: bitmap,
+          width: bitmap.width,
+          height: bitmap.height,
+          cleanup: () => bitmap.close(),
+        };
+      } catch {
+        // throw original error below
       }
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      reject(new Error("Failed to decode image"));
-    };
-    img.src = objectUrl;
-  });
+    }
+    throw imgErr;
+  }
 }
 
 function canvasToBlob(
@@ -45,7 +68,7 @@ function canvasToBlob(
   return new Promise((resolve, reject) => {
     canvas.toBlob(
       (blob) => {
-        if (blob) resolve(blob);
+        if (blob && blob.size > 0) resolve(blob);
         else reject(new Error("Canvas toBlob failed"));
       },
       mimeType,
@@ -83,15 +106,15 @@ function computeTargetDimensions(
 }
 
 async function renderResizedFile(
-  img: HTMLImageElement,
+  drawable: DrawableImageSource,
   baseName: string,
   maxDimension: number,
   preferredMime: "image/webp" | "image/jpeg" | "image/png",
   quality: number
 ): Promise<File> {
   const { width, height } = computeTargetDimensions(
-    img.naturalWidth || img.width,
-    img.naturalHeight || img.height,
+    drawable.width,
+    drawable.height,
     maxDimension
   );
 
@@ -104,24 +127,40 @@ async function renderResizedFile(
     throw new Error("2D canvas context unavailable");
   }
 
-  // Drawing an HTMLImageElement via browser-native orientation bakes upright pixels
-  ctx.drawImage(img, 0, 0, width, height);
+  try {
+    // Drawing an HTMLImageElement via browser-native orientation bakes upright pixels
+    ctx.drawImage(drawable.source, 0, 0, width, height);
 
-  let blob = await canvasToBlob(canvas, preferredMime, quality);
+    let blob: Blob;
+    try {
+      blob = await canvasToBlob(canvas, preferredMime, quality);
+    } catch {
+      blob = await canvasToBlob(canvas, "image/jpeg", quality);
+    }
 
-  // iOS Safari falls back to image/png when asked for image/webp; re-encode as JPEG to keep size small
-  if (preferredMime === "image/webp" && blob.type !== "image/webp") {
-    blob = await canvasToBlob(canvas, "image/jpeg", quality);
+    // iOS Safari falls back to image/png when asked for image/webp; re-encode as JPEG to keep size small
+    if (preferredMime === "image/webp" && blob.type !== "image/webp") {
+      blob = await canvasToBlob(canvas, "image/jpeg", quality);
+    }
+
+    const finalType = blob.type || preferredMime;
+    const ext =
+      finalType === "image/webp"
+        ? "webp"
+        : finalType === "image/png"
+        ? "png"
+        : "jpg";
+    const cleanName = baseName.replace(/\.[^.]+$/, "");
+
+    return new File([blob], `${cleanName}.${ext}`, {
+      type: finalType,
+      lastModified: Date.now(),
+    });
+  } finally {
+    // Release backing store immediately so iOS Safari doesn't hit canvas memory limits
+    canvas.width = 0;
+    canvas.height = 0;
   }
-
-  const finalType = blob.type || preferredMime;
-  const ext = finalType === "image/webp" ? "webp" : finalType === "image/png" ? "png" : "jpg";
-  const cleanName = baseName.replace(/\.[^.]+$/, "");
-
-  return new File([blob], `${cleanName}.${ext}`, {
-    type: finalType,
-    lastModified: Date.now(),
-  });
 }
 
 /**
@@ -135,11 +174,11 @@ async function renderResizedFile(
 export async function processDualImage(
   file: File
 ): Promise<DualProcessedImages> {
-  const { img, cleanup } = await loadImageElement(file);
+  const drawable = await loadDrawableImage(file);
 
   try {
     let thumbnail = await renderResizedFile(
-      img,
+      drawable,
       `thumb-${file.name}`,
       1000,
       "image/webp",
@@ -147,32 +186,63 @@ export async function processDualImage(
     );
 
     if (thumbnail.size > 400 * 1024) {
-      thumbnail = await imageCompression(thumbnail, {
-        maxSizeMB: 0.35,
-        maxWidthOrHeight: 1000,
-        exifOrientation: 1,
-        useWebWorker: false,
-        fileType: thumbnail.type,
-      });
+      try {
+        thumbnail = await imageCompression(thumbnail, {
+          maxSizeMB: 0.35,
+          maxWidthOrHeight: 1000,
+          exifOrientation: 1,
+          useWebWorker: false,
+          fileType: thumbnail.type,
+        });
+      } catch {
+        thumbnail = await renderResizedFile(
+          drawable,
+          `thumb-${file.name}`,
+          800,
+          "image/jpeg",
+          0.68
+        );
+      }
     }
 
     const hdMime = file.type === "image/png" ? "image/png" : "image/jpeg";
-    let original = await renderResizedFile(
-      img,
-      `hd-${file.name}`,
-      4000,
-      hdMime,
-      0.92
-    );
+    let original: File;
+    try {
+      original = await renderResizedFile(
+        drawable,
+        `hd-${file.name}`,
+        4000,
+        hdMime,
+        0.92
+      );
+    } catch {
+      original = await renderResizedFile(
+        drawable,
+        `hd-${file.name}`,
+        2048,
+        "image/jpeg",
+        0.85
+      );
+    }
 
     if (original.size > 2.5 * 1024 * 1024) {
-      original = await imageCompression(original, {
-        maxSizeMB: 2.5,
-        maxWidthOrHeight: 4000,
-        exifOrientation: 1,
-        useWebWorker: false,
-        fileType: hdMime,
-      });
+      try {
+        original = await imageCompression(original, {
+          maxSizeMB: 2.5,
+          maxWidthOrHeight: 4000,
+          exifOrientation: 1,
+          useWebWorker: false,
+          fileType: hdMime,
+        });
+      } catch {
+        original = await renderResizedFile(
+          drawable,
+          `hd-${file.name}`,
+          2400,
+          "image/jpeg",
+          0.8
+        );
+      }
     }
 
     return {
@@ -183,7 +253,7 @@ export async function processDualImage(
       originalSize: original.size,
     };
   } finally {
-    cleanup();
+    drawable.cleanup();
   }
 }
 
@@ -192,19 +262,17 @@ async function flipBlobHorizontally(blob: Blob, name: string): Promise<File> {
     blob instanceof File
       ? blob
       : new File([blob], name, { type: blob.type || "image/jpeg" });
-  const { img, cleanup } = await loadImageElement(file);
+  const drawable = await loadDrawableImage(file);
+  const canvas = document.createElement("canvas");
   try {
-    const width = img.naturalWidth || img.width;
-    const height = img.naturalHeight || img.height;
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
+    canvas.width = drawable.width;
+    canvas.height = drawable.height;
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("2D canvas context unavailable");
 
-    ctx.translate(width, 0);
+    ctx.translate(drawable.width, 0);
     ctx.scale(-1, 1);
-    ctx.drawImage(img, 0, 0, width, height);
+    ctx.drawImage(drawable.source, 0, 0, drawable.width, drawable.height);
 
     const mime = blob.type || "image/jpeg";
     const quality = mime === "image/webp" ? 0.85 : 0.92;
@@ -214,7 +282,9 @@ async function flipBlobHorizontally(blob: Blob, name: string): Promise<File> {
       lastModified: Date.now(),
     });
   } finally {
-    cleanup();
+    canvas.width = 0;
+    canvas.height = 0;
+    drawable.cleanup();
   }
 }
 

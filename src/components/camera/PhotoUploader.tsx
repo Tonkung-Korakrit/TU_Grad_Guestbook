@@ -53,6 +53,7 @@ import {
   RELATION_TAGS,
 } from "@/types/database";
 import { CongratsPopupTemplate } from "./CongratsPopupTemplate";
+import { InAppCameraModal } from "./InAppCameraModal";
 
 interface QueuedPhotoItem {
   id: string;
@@ -100,6 +101,7 @@ export function PhotoUploader() {
   const [queuedOfflineNotice, setQueuedOfflineNotice] = useState(false);
   const [showFullPreview, setShowFullPreview] = useState(false);
   const [flippingId, setFlippingId] = useState<string | null>(null);
+  const [showCameraModal, setShowCameraModal] = useState(false);
 
   useEffect(() => {
     photosRef.current = photos;
@@ -493,7 +495,7 @@ export function PhotoUploader() {
             <div className="relative rounded-3xl ring-1 ring-white/10 border-t border-white/20 bg-[#0d1422]/95 backdrop-blur-md p-6 sm:p-8 text-center shadow-[0_24px_70px_rgba(0,0,0,0.9)] space-y-6">
               <button
                 type="button"
-                onClick={() => cameraInputRef.current?.click()}
+                onClick={() => setShowCameraModal(true)}
                 aria-label="เปิดกล้องถ่ายรูป"
                 className="group mx-auto w-24 h-24 rounded-full bg-gradient-to-br from-emerald-400 to-teal-500 hover:from-emerald-300 hover:to-teal-400 hover:-translate-y-1 active:scale-95 flex items-center justify-center text-slate-950 shadow-[0_18px_42px_rgba(0,0,0,0.85),0_8px_28px_rgba(16,185,129,0.45)] transition"
               >
@@ -517,7 +519,7 @@ export function PhotoUploader() {
               <div className="space-y-2.5 pt-1">
                 <button
                   type="button"
-                  onClick={() => cameraInputRef.current?.click()}
+                  onClick={() => setShowCameraModal(true)}
                   className="w-full flex items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 active:scale-[0.98] text-slate-950 font-bold py-4 px-5 text-base shadow-lg shadow-emerald-500/25 transition"
                 >
                   <Camera className="w-5 h-5" />
@@ -600,7 +602,7 @@ export function PhotoUploader() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => cameraInputRef.current?.click()}
+                      onClick={() => setShowCameraModal(true)}
                       aria-label="ถ่ายรูปเพิ่ม"
                       title="ถ่ายรูปเพิ่ม"
                       className="p-1.5 rounded-full bg-black/65 hover:bg-black/90 backdrop-blur-md ring-1 ring-white/15 text-emerald-400 transition"
@@ -916,6 +918,16 @@ export function PhotoUploader() {
           stage2Progress={stage2Progress}
           stage2Done={stage2Done}
           onTakeAnother={resetForm}
+        />
+      )}
+      {showCameraModal && (
+        <InAppCameraModal
+          onCapture={(file) => {
+            setShowCameraModal(false);
+            void appendAndProcessFiles([file]);
+          }}
+          onClose={() => setShowCameraModal(false)}
+          onFallbackNativeCamera={() => cameraInputRef.current?.click()}
         />
       )}
     </div>
