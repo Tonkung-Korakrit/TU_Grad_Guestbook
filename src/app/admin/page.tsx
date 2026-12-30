@@ -46,6 +46,10 @@ import { getLikedEntryIds, toggleLikedEntryId } from "@/lib/clientFingerprint";
 import { processDualImage, triggerDownload } from "@/lib/imageProcessor";
 import { uploadWithProgress } from "@/lib/retryFetch";
 import { getEntryMediaItems } from "@/lib/mediaHelpers";
+import {
+  formatRelationTagDisplay,
+  getRelationBadgeColorClass,
+} from "@/lib/relationHelpers";
 import { formatSmartWrap } from "@/lib/smartWrap";
 import { buildZipBlob, type ZipEntryInput } from "@/lib/zipBuilder";
 
@@ -91,6 +95,14 @@ export default function AdminPage() {
   const [newTagLabel, setNewTagLabel] = useState("");
   const [tagBusy, setTagBusy] = useState(false);
   const [tagError, setTagError] = useState<string | null>(null);
+
+  // Confirm delete modal state (shared for entry & custom relation tag)
+  const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<
+    | { type: "entry"; id: string; label: string }
+    | { type: "tag"; id: string; label: string }
+    | null
+  >(null);
+  const [confirmDeleting, setConfirmDeleting] = useState(false);
 
   // Preview modal + likes state (so graduate can inspect albums & reply directly)
   const [previewEntry, setPreviewEntry] = useState<GuestbookEntry | null>(null);
@@ -436,7 +448,6 @@ export default function AdminPage() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm("ต้องการลบรูปนี้และไฟล์บน Cloud ถาวรหรือไม่?")) return;
     setBusyId(id);
     setBusyAction("delete");
     try {
@@ -610,6 +621,20 @@ export default function AdminPage() {
     }
   };
 
+  const handleConfirmDelete = async () => {
+    if (!confirmDeleteTarget || confirmDeleting) return;
+    setConfirmDeleting(true);
+    try {
+      if (confirmDeleteTarget.type === "entry") {
+        await handleDelete(confirmDeleteTarget.id);
+      } else {
+        await handleDeleteCustomTag(confirmDeleteTarget.id);
+      }
+      setConfirmDeleteTarget(null);
+    } finally {
+      setConfirmDeleting(false);
+    }
+  };
   const visibleCount = entries.filter((e) => e.is_visible).length;
   const hiddenCount = entries.length - visibleCount;
 
@@ -815,8 +840,12 @@ export default function AdminPage() {
                                 {entry.guest_name}
                               </p>
                               {entry.relation_tag && (
-                                <span className="shrink-0 max-w-[95px] truncate font-mono text-[10px] px-1.5 py-0.5 rounded-full bg-white/10 text-emerald-300">
-                                  {entry.relation_tag}
+                                <span
+                                  className={`shrink-0 max-w-[110px] truncate font-mono text-[10px] px-1.5 py-0.5 rounded-full ${getRelationBadgeColorClass(
+                                    entry.relation_tag
+                                  )}`}
+                                >
+                                  {formatRelationTagDisplay(entry.relation_tag)}
                                 </span>
                               )}
                             </div>
@@ -911,7 +940,13 @@ export default function AdminPage() {
                           </button>
                           <button
                             disabled={busyId === entry.id}
-                            onClick={() => void handleDelete(entry.id)}
+                            onClick={() =>
+                              setConfirmDeleteTarget({
+                                type: "entry",
+                                id: entry.id,
+                                label: entry.guest_name,
+                              })
+                            }
                             className="flex items-center justify-center gap-1 rounded-xl border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 py-2 text-xs text-rose-300 transition disabled:opacity-50"
                           >
                             {busyId === entry.id && busyAction === "delete" ? (
@@ -1197,9 +1232,14 @@ export default function AdminPage() {
 
             <div className="flex-1 overflow-y-auto space-y-4 pr-1">
               <div className="space-y-2">
-                <p className="text-[11px] font-medium text-slate-400">
-                  คำที่เพิ่มจาก Admin ({customTags.length})
-                </p>
+                <div className="space-y-0.5">
+                  <p className="text-[11px] font-medium text-slate-400">
+                    คำที่เพิ่มจาก Admin ({customTags.length})
+                  </p>
+                  <p className="text-[10px] text-slate-500">
+                    ซ่อน = โพสต์เดิมยังแสดงคำนี้ตามปกติ แต่หน้าสร้างโพสต์ใหม่จะเลือกไม่ได้
+                  </p>
+                </div>
                 {customTags.length === 0 ? (
                   <p className="text-xs text-slate-500 font-mono py-2">
                     ยังไม่มีแท็กเพิ่มเติม
@@ -1225,18 +1265,39 @@ export default function AdminPage() {
                             type="button"
                             disabled={tagBusy}
                             onClick={() => void handleToggleCustomTag(tag)}
-                            className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition ${
+                            title={
+                              tag.is_active
+                                ? "กดเพื่อซ่อนจากตัวเลือกอัปโหลดใหม่"
+                                : "กดเพื่อเปิดให้เลือกในหน้าอัปโหลด"
+                            }
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border transition ${
                               tag.is_active
                                 ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
                                 : "border-amber-500/40 bg-amber-500/10 text-amber-300"
                             }`}
                           >
-                            {tag.is_active ? "เปิด" : "ปิด"}
+                            {tag.is_active ? (
+                              <>
+                                <Eye className="w-3 h-3" />
+                                <span>แสดง</span>
+                              </>
+                            ) : (
+                              <>
+                                <EyeOff className="w-3 h-3" />
+                                <span>ซ่อน</span>
+                              </>
+                            )}
                           </button>
                           <button
                             type="button"
                             disabled={tagBusy}
-                            onClick={() => void handleDeleteCustomTag(tag.id)}
+                            onClick={() =>
+                              setConfirmDeleteTarget({
+                                type: "tag",
+                                id: tag.id,
+                                label: tag.label,
+                              })
+                            }
                             aria-label="ลบแท็ก"
                             className="p-1.5 rounded-full text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition"
                           >
@@ -1277,6 +1338,80 @@ export default function AdminPage() {
           onToggleLike={(id) => void handleToggleLike(id)}
           onClose={() => setPreviewEntry(null)}
         />
+      )}
+
+      {/* Confirm Delete Modal */}
+      {confirmDeleteTarget && (
+        <div
+          onClick={() => {
+            if (!confirmDeleting) setConfirmDeleteTarget(null);
+          }}
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl sm:rounded-3xl ring-1 ring-rose-500/30 border-t border-white/15 bg-[#0d1422] p-5 sm:p-6 space-y-4 shadow-[0_24px_70px_rgba(0,0,0,0.95)] animate-slide-up"
+          >
+            <div className="flex items-center gap-2.5 text-rose-400">
+              <span className="w-9 h-9 rounded-full bg-rose-500/15 border border-rose-500/30 flex items-center justify-center shrink-0">
+                <Trash2 className="w-4 h-4" />
+              </span>
+              <div>
+                <h3 className="text-sm font-bold text-white">
+                  {confirmDeleteTarget.type === "tag"
+                    ? "ยืนยันการลบแท็กความสัมพันธ์"
+                    : "ยืนยันการลบโพสต์ถาวร"}
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  การดำเนินการนี้ไม่สามารถย้อนกลับได้
+                </p>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-200 leading-relaxed">
+              {confirmDeleteTarget.type === "tag" ? (
+                <>
+                  ต้องการลบแท็ก{" "}
+                  <span className="font-mono font-semibold text-amber-300">
+                    &quot;{confirmDeleteTarget.label}&quot;
+                  </span>{" "}
+                  ออกจากรายการใช่หรือไม่? (หากต้องการแค่ปิดไม่ให้เลือกใหม่
+                  แนะนำให้กดปุ่ม <strong>ซ่อน</strong> แทน)
+                </>
+              ) : (
+                <>
+                  ต้องการลบโพสต์ของ{" "}
+                  <span className="font-semibold text-white">
+                    &quot;{confirmDeleteTarget.label}&quot;
+                  </span>{" "}
+                  และไฟล์ภาพทั้งหมดบน Cloud ถาวรใช่หรือไม่?
+                </>
+              )}
+            </p>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                disabled={confirmDeleting}
+                onClick={() => setConfirmDeleteTarget(null)}
+                className="flex-1 rounded-xl border border-white/10 py-2.5 text-xs text-slate-300 hover:bg-white/[0.05] disabled:opacity-50 transition"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={confirmDeleting}
+                onClick={() => void handleConfirmDelete()}
+                className="flex-1 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-bold py-2.5 text-xs flex items-center justify-center gap-1.5 disabled:opacity-50 transition"
+              >
+                {confirmDeleting && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                )}
+                ยืนยันการลบ
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
