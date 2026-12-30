@@ -6,30 +6,36 @@ import { useSearchParams } from "next/navigation";
 import {
   Camera,
   Heart,
-  Share2,
-  Download,
+  Send,
+  ImageDown,
   Check,
   Loader2,
   RefreshCw,
   AlertTriangle,
-  Maximize2,
+  SearchSparkles,
   LayoutGrid,
   X,
   Search,
+  MessageSquareQuote,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 import {
+  getClientFingerprint,
   getLikedEntryIds,
   getMyLatestEntryId,
   toggleLikedEntryId,
 } from "@/lib/clientFingerprint";
+import { enqueuePendingUpload, removePendingUpload } from "@/lib/offlineQueue";
 import { retryFetch } from "@/lib/retryFetch";
 import { shareGuestbookEntry } from "@/lib/shareHelper";
 import { triggerDownload } from "@/lib/imageProcessor";
 import { RELATION_TAGS, type GuestbookEntry } from "@/types/database";
-import { PhotoModal } from "./PhotoModal";
+import { PhotoModal, formatThaiDateTime } from "./PhotoModal";
 import { LiveUploadToast } from "./LiveUploadToast";
 import { SafeImage } from "@/components/ui/SafeImage";
+import { AnimalAvatar } from "@/components/ui/AnimalAvatar";
 import { formatSmartWrap } from "@/lib/smartWrap";
 
 const PAGE_SIZE = 12;
@@ -48,8 +54,10 @@ function prioritizeMyLatest(
 
 export function PhotoGrid({
   onCountChange,
+  refreshSignal = 0,
 }: {
   onCountChange?: (count: number) => void;
+  refreshSignal?: number;
 }) {
   const searchParams = useSearchParams();
   const initialPhotoId = searchParams.get("photo");
@@ -82,10 +90,12 @@ export function PhotoGrid({
   const scrollRemainder = useRef<number>(0);
   const totalCountRef = useRef<number>(0);
   const handledInitialPhotoRef = useRef<string | null>(null);
+  const heroSwipeStartRef = useRef<{ x: number; y: number } | null>(null);
   const configured = isSupabaseConfigured();
 
   useEffect(() => {
     const t = setTimeout(() => {
+      getClientFingerprint();
       setLikedIds(getLikedEntryIds());
       setMyLatestId(getMyLatestEntryId());
     }, 0);
@@ -93,14 +103,14 @@ export function PhotoGrid({
   }, []);
 
   const fetchPage = useCallback(
-    async (offset: number, append: boolean) => {
+    async (offset: number, append: boolean, silent = false) => {
       if (!configured) {
         setLoading(false);
         return;
       }
 
       if (append) setLoadingMore(true);
-      else setLoading(true);
+      else if (!silent) setLoading(true);
       setErrorMsg(null);
 
       try {
@@ -163,7 +173,7 @@ export function PhotoGrid({
           return merged;
         });
 
-        if (!append) {
+        if (!append && !silent) {
           setHeroIndex(0);
         }
       } catch (err) {
@@ -201,6 +211,14 @@ export function PhotoGrid({
     }, 0);
     return () => clearTimeout(t);
   }, [fetchPage]);
+
+  useEffect(() => {
+    if (refreshSignal <= 0) return;
+    const t = setTimeout(() => {
+      void fetchPage(0, false, true);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [refreshSignal, fetchPage]);
 
   // Handle shared ?photo=<id> link (only once per initialPhotoId after initial load)
   useEffect(() => {
@@ -449,13 +467,40 @@ export function PhotoGrid({
         : cur
     );
 
+    const queueOfflineLike = async () => {
+      await enqueuePendingUpload({
+        id: `like-${entryId}`,
+        stage: "like",
+        entryId,
+        likeAction: nextLiked ? "increment" : "decrement",
+        guestName: "",
+        relationTag: null,
+        message: null,
+        clientFingerprint: getClientFingerprint(),
+        createdAt: Date.now(),
+      });
+    };
+
     const supabase = getSupabaseClient();
-    if (!supabase) return;
+    if (
+      !supabase ||
+      (typeof navigator !== "undefined" && !navigator.onLine)
+    ) {
+      await queueOfflineLike();
+      return;
+    }
 
     const rpcName = nextLiked ? "increment_like" : "decrement_like";
-    const { error } = await supabase.rpc(rpcName, { entry_id: entryId });
-    if (error) {
-      console.error(`[PhotoGrid] ${rpcName} error:`, error);
+    try {
+      const { error } = await supabase.rpc(rpcName, { entry_id: entryId });
+      if (error) {
+        console.warn(`[PhotoGrid] ${rpcName} queued offline:`, error.message);
+        await queueOfflineLike();
+      } else {
+        void removePendingUpload(`like-${entryId}`);
+      }
+    } catch {
+      await queueOfflineLike();
     }
   };
 
@@ -483,6 +528,31 @@ export function PhotoGrid({
   const selectPhotoByIndex = (idx: number) => {
     pauseStripBriefly(3500);
     setHeroIndex(idx);
+  };
+
+  const handleHeroTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return;
+    heroSwipeStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+    };
+  };
+
+  const handleHeroTouchEnd = (e: React.TouchEvent) => {
+    if (!heroSwipeStartRef.current || entries.length <= 1) return;
+    const touch = e.changedTouches[0];
+    const dx = touch.clientX - heroSwipeStartRef.current.x;
+    const dy = touch.clientY - heroSwipeStartRef.current.y;
+    heroSwipeStartRef.current = null;
+
+    if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      const safeIdx = Math.min(heroIndex, entries.length - 1);
+      const nextIdx =
+        dx < 0
+          ? (safeIdx + 1) % entries.length
+          : (safeIdx - 1 + entries.length) % entries.length;
+      selectPhotoByIndex(nextIdx);
+    }
   };
 
   const handleStripWheel = (e: React.WheelEvent<HTMLDivElement>) => {
@@ -516,12 +586,13 @@ export function PhotoGrid({
 
   if (loading) {
     return (
-      <div className="w-full max-w-xl mx-auto px-4 pt-3 pb-4 flex-1 flex flex-col gap-3">
-        <div className="flex-1 min-h-[380px] rounded-3xl bg-slate-900/70 animate-pulse" />
-        <div className="flex gap-3 overflow-hidden -mt-8 px-2">
+      <div className="w-full max-w-lg md:max-w-xl lg:max-w-6xl mx-auto px-2.5 sm:px-4 lg:px-6 pt-2 sm:pt-3 lg:py-6 pb-4 flex-1 flex flex-col lg:grid lg:grid-cols-[minmax(0,1.15fr)_minmax(340px,0.85fr)] lg:gap-8 gap-3">
+        <div className="h-[440px] lg:h-[540px] rounded-2xl sm:rounded-3xl bg-slate-900/70 animate-pulse" />
+        <div className="flex lg:hidden gap-3 overflow-hidden px-1 sm:px-0">
           <div className="w-44 h-28 rounded-2xl bg-slate-800/90 shrink-0 animate-pulse" />
           <div className="w-44 h-28 rounded-2xl bg-slate-800/90 shrink-0 animate-pulse" />
         </div>
+        <div className="hidden lg:block h-[540px] rounded-3xl bg-slate-900/60 animate-pulse" />
       </div>
     );
   }
@@ -608,120 +679,285 @@ export function PhotoGrid({
     );
   };
 
+  const goToPrevHero = () => {
+    if (entries.length <= 1) return;
+    selectPhotoByIndex((safeHeroIndex - 1 + entries.length) % entries.length);
+  };
+
+  const goToNextHero = () => {
+    if (entries.length <= 1) return;
+    selectPhotoByIndex((safeHeroIndex + 1) % entries.length);
+  };
+
   return (
-    <div className="w-full max-w-xl mx-auto px-4 pt-2.5 pb-4 flex-1 flex flex-col">
-      {/* Tinder-style Floating Borderless Hero Card */}
-      <section className="relative flex-1 min-h-[420px] rounded-3xl overflow-hidden bg-[#060910] shadow-[0_24px_60px_-15px_rgba(0,0,0,0.95)] ring-1 ring-white/[0.05] select-none">
-        <SafeImage
-          key={current.id}
-          src={current.thumb_image_url}
-          alt={`Photo by ${current.guest_name}`}
-          onClick={() => setModalEntry(current)}
-          className="absolute inset-0 w-full h-full object-cover object-center cursor-pointer transition-opacity duration-300"
+    <div className="w-full max-w-lg md:max-w-xl lg:max-w-6xl mx-auto px-2.5 sm:px-4 lg:px-6 pt-2 sm:pt-3 lg:py-6 pb-24 lg:pb-6 flex-1 flex flex-col lg:grid lg:grid-cols-[minmax(0,1.15fr)_minmax(340px,0.85fr)] lg:gap-8 lg:items-start">
+      {/* Left Column (iPad Landscape / PC) / Main Card (Mobile & iPad Portrait) */}
+      <div className="relative">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -inset-x-8 -inset-y-5 rounded-[44px] bg-[radial-gradient(ellipse_at_center,rgba(56,189,248,0.22)_0%,rgba(16,185,129,0.16)_38%,transparent_72%)] blur-2xl"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-4 -bottom-5 h-12 rounded-full bg-black/95 blur-xl"
         />
 
-        {isCurrentMine && (
-          <div className="absolute top-3.5 left-3.5 z-10">
-            <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-500 text-slate-950 font-semibold shadow">
-              รูปของคุณ
-            </span>
-          </div>
-        )}
-
-        <button
-          type="button"
-          onClick={() => setModalEntry(current)}
-          aria-label="Expand full photo"
-          className="absolute top-3.5 right-3.5 z-10 p-2 rounded-full bg-black/45 hover:bg-black/75 backdrop-blur-sm text-white/90 transition"
-        >
-          <Maximize2 className="w-4 h-4" />
-        </button>
-
-        {/* Bottom Black Gradient Fade + Large Name + Tinder-style Circular Action Buttons */}
-        <div className="absolute inset-x-0 bottom-0 pt-32 pb-9 px-5 bg-gradient-to-t from-black/95 via-black/75 to-transparent pointer-events-none">
-          <div className="space-y-3 pointer-events-auto">
-            <div className="space-y-1.5 text-white min-w-0">
-              <div className="flex items-center gap-2 min-w-0">
-                <h2 className="min-w-0 truncate text-2xl sm:text-3xl font-extrabold text-white tracking-tight leading-tight drop-shadow">
-                  {current.guest_name}
-                </h2>
-                {current.relation_tag && (
-                  <span className="shrink-0 font-mono text-xs px-2.5 py-0.5 rounded-full bg-white/15 backdrop-blur-sm text-emerald-300">
-                    {current.relation_tag}
-                  </span>
-                )}
-              </div>
-              {current.message && (
-                <p className="text-sm sm:text-base text-white/95 line-clamp-2 [overflow-wrap:anywhere] text-pretty max-w-xl leading-relaxed drop-shadow">
-                  {formatSmartWrap(current.message)}
+        <section className="relative rounded-2xl sm:rounded-3xl overflow-hidden bg-[#111928] ring-1 ring-white/[0.08] border-t border-white/25 shadow-[0_38px_85px_-8px_rgba(0,0,0,1),0_22px_48px_-10px_rgba(0,0,0,0.95),0_14px_38px_-12px_rgba(16,185,129,0.24)] select-none">
+          {/* IG-style Post Header */}
+          <div className="flex items-center justify-between gap-2.5 px-4 py-2.5 border-b border-white/[0.07] bg-[#0c121e]">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <AnimalAvatar
+                seed={current.author_avatar_seed || current.id}
+                alt={current.guest_name}
+                className="w-8 h-8 sm:w-9 sm:h-9"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1 min-w-0">
+                  <h2 className="min-w-0 truncate font-bold text-sm sm:text-base text-white leading-snug">
+                    {current.guest_name}
+                  </h2>
+                  {isCurrentMine && (
+                    <span className="shrink-0 text-[10px] px-1.5 min-[360px]:px-2 py-0.5 rounded-full bg-emerald-500 text-slate-950 font-semibold">
+                      ของคุณ
+                    </span>
+                  )}
+                  {current.relation_tag && (
+                    <span className="shrink-0 max-w-[90px] min-[380px]:max-w-[130px] truncate font-mono text-[10px] px-1.5 min-[360px]:px-2 py-0.5 rounded-full bg-white/10 text-emerald-300">
+                      {current.relation_tag}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-400 leading-tight mt-0.5">
+                  {formatThaiDateTime(current.created_at)}
                 </p>
-              )}
+              </div>
             </div>
 
-            {/* Tinder-style Centered Circular Action Buttons */}
-            <div className="flex items-center justify-center gap-5 pt-1">
-              <button
-                type="button"
-                onClick={() => void handleShare(current)}
-                aria-label="แชร์รูป"
-                title="แชร์"
-                className="w-14 h-14 rounded-full bg-black/60 hover:bg-black/80 active:scale-95 border border-cyan-400/35 backdrop-blur-md text-cyan-300 flex items-center justify-center shadow-lg transition"
-              >
-                {copiedId === current.id ? (
-                  <Check className="w-6 h-6 text-emerald-400" />
-                ) : (
-                  <Share2 className="w-6 h-6" />
-                )}
-              </button>
+            <button
+              type="button"
+              onClick={() => setModalEntry(current)}
+              aria-label="Expand full photo"
+              title="ดูภาพเต็มขนาด & ซูม"
+              className="shrink-0 p-2 rounded-full text-slate-300 hover:text-white hover:bg-white/10 transition"
+            >
+              <SearchSparkles className="w-4 h-4" />
+            </button>
+          </div>
 
+          {/* Full-width Uncropped Image + Desktop Prev/Next Arrows + Bottom-Right 1-Line Message Pill */}
+          <div
+            onTouchStart={handleHeroTouchStart}
+            onTouchEnd={handleHeroTouchEnd}
+            className="group/hero relative w-full bg-[#05070c] overflow-hidden"
+          >
+            <SafeImage
+              key={current.id}
+              src={current.thumb_image_url}
+              alt={`Photo by ${current.guest_name}`}
+              onClick={() => setModalEntry(current)}
+              className="block w-full h-auto cursor-pointer transition-opacity duration-300"
+            />
+
+            {entries.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    goToPrevHero();
+                  }}
+                  aria-label="รูปก่อนหน้า"
+                  className="hidden lg:flex absolute left-3 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-slate-950/60 hover:bg-slate-950/85 backdrop-blur-md ring-1 ring-white/20 text-white items-center justify-center opacity-0 group-hover/hero:opacity-100 transition"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    goToNextHero();
+                  }}
+                  aria-label="รูปถัดไป"
+                  className="hidden lg:flex absolute right-3 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-slate-950/60 hover:bg-slate-950/85 backdrop-blur-md ring-1 ring-white/20 text-white items-center justify-center opacity-0 group-hover/hero:opacity-100 transition"
+                >
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+              </>
+            )}
+
+            {current.message && (
               <button
                 type="button"
-                onClick={() => void handleToggleLike(current.id)}
-                aria-label="ถูกใจ"
-                title="ถูกใจ"
-                className={`relative w-16 h-16 rounded-full active:scale-95 backdrop-blur-md flex items-center justify-center shadow-xl transition ${
-                  isCurrentLiked
-                    ? "bg-rose-500 border border-rose-300/60 text-white shadow-rose-500/30"
-                    : "bg-black/65 hover:bg-black/85 border border-rose-400/45 text-rose-400"
-                }`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setModalEntry(current);
+                }}
+                title="แตะเพื่ออ่านคำอวยพรเต็ม"
+                className="lg:hidden absolute bottom-9 min-[360px]:bottom-11 right-2 min-[360px]:right-2.5 sm:right-3 z-10 max-w-[78%] min-[360px]:max-w-[74%] inline-flex items-center gap-1.5 rounded-full bg-slate-950/55 hover:bg-slate-950/75 backdrop-blur-md ring-1 ring-white/20 px-2.5 py-1 min-[360px]:px-3 min-[360px]:py-1.5 text-left shadow-[0_6px_18px_rgba(0,0,0,0.45)] transition"
               >
-                <Heart
-                  className={`w-7 h-7 ${
-                    isCurrentLiked ? "fill-white" : ""
-                  }`}
-                />
-                <span
-                  className={`absolute -top-1 -right-1 min-w-[24px] h-[24px] px-1.5 rounded-full font-mono text-[11px] font-bold flex items-center justify-center shadow ${
-                    isCurrentLiked
-                      ? "bg-white text-rose-600"
-                      : "bg-rose-500 text-white"
-                  }`}
-                >
-                  {current.likes_count}
+                <MessageSquareQuote className="w-3.5 h-3.5 shrink-0 text-amber-300 -scale-x-100" />
+                <span className="truncate text-[11px] sm:text-xs font-medium text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
+                  {formatSmartWrap(current.message)}
                 </span>
               </button>
-
-              <button
-                type="button"
-                onClick={() => void handleDownload(current)}
-                disabled={downloadingId === current.id}
-                aria-label="ดาวน์โหลดรูป"
-                title="ดาวน์โหลด"
-                className="w-14 h-14 rounded-full bg-black/60 hover:bg-black/80 active:scale-95 border border-emerald-400/35 backdrop-blur-md text-emerald-400 disabled:opacity-50 flex items-center justify-center shadow-lg transition"
-              >
-                {downloadingId === current.id ? (
-                  <Loader2 className="w-6 h-6 animate-spin" />
-                ) : (
-                  <Download className="w-6 h-6" />
-                )}
-              </button>
-            </div>
+            )}
           </div>
-        </div>
-      </section>
+        </section>
 
-      {/* Overlapping Friendship Collage Strip (Infinite Loop, ~2 large photos visible) */}
-      <section className="relative z-20 -mt-5 shrink-0 space-y-2.5">
+        {/* Larger Action Buttons floating across the curved bottom edge of the image */}
+        <div className="relative z-20 -mt-7 min-[360px]:-mt-8 flex items-center justify-center gap-3.5 min-[360px]:gap-5 px-3 min-[360px]:px-4 pointer-events-none">
+          <button
+            type="button"
+            onClick={() => void handleShare(current)}
+            aria-label="แชร์รูป"
+            title="แชร์"
+            className="pointer-events-auto w-12 h-12 min-[360px]:w-14 min-[360px]:h-14 sm:w-15 sm:h-15 rounded-full bg-[#111928]/95 hover:bg-[#19243a] active:scale-95 border border-cyan-400/55 backdrop-blur-md text-cyan-300 flex items-center justify-center shadow-[0_14px_30px_rgba(0,0,0,0.9),inset_0_1px_0_rgba(255,255,255,0.22)] transition"
+          >
+            {copiedId === current.id ? (
+              <Check className="w-5 h-5 min-[360px]:w-6 min-[360px]:h-6 text-emerald-400" />
+            ) : (
+              <Send className="w-5 h-5 min-[360px]:w-6 min-[360px]:h-6" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleToggleLike(current.id)}
+            aria-label="ถูกใจ"
+            title="ถูกใจ"
+            className={`pointer-events-auto relative w-[60px] h-[60px] min-[360px]:w-[68px] min-[360px]:h-[68px] sm:w-[72px] sm:h-[72px] rounded-full active:scale-95 backdrop-blur-md flex items-center justify-center shadow-[0_18px_36px_rgba(0,0,0,0.95),inset_0_1px_0_rgba(255,255,255,0.26)] transition ${
+              isCurrentLiked
+                ? "bg-rose-500 border border-rose-300/80 text-white shadow-[0_16px_36px_rgba(244,63,94,0.45),inset_0_1px_0_rgba(255,255,255,0.3)]"
+                : "bg-[#111928]/95 hover:bg-[#19243a] border border-rose-400/60 text-rose-400"
+            }`}
+          >
+            <Heart
+              className={`w-6 h-6 min-[360px]:w-7 min-[360px]:h-7 sm:w-8 sm:h-8 ${
+                isCurrentLiked ? "fill-white" : ""
+              }`}
+            />
+            <span
+              className={`absolute -top-1 -right-1 min-w-[22px] min-[360px]:min-w-[24px] h-[22px] min-[360px]:h-[24px] px-1.5 rounded-full font-mono text-[11px] min-[360px]:text-xs font-bold flex items-center justify-center shadow ${
+                isCurrentLiked
+                  ? "bg-white text-rose-600"
+                  : "bg-rose-500 text-white"
+              }`}
+            >
+              {current.likes_count}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleDownload(current)}
+            disabled={downloadingId === current.id}
+            aria-label="ดาวน์โหลดรูป"
+            title="ดาวน์โหลด"
+            className="pointer-events-auto w-12 h-12 min-[360px]:w-14 min-[360px]:h-14 sm:w-15 sm:h-15 rounded-full bg-[#111928]/95 hover:bg-[#19243a] active:scale-95 border border-emerald-400/55 backdrop-blur-md text-emerald-400 disabled:opacity-50 flex items-center justify-center shadow-[0_14px_30px_rgba(0,0,0,0.9),inset_0_1px_0_rgba(255,255,255,0.22)] transition"
+          >
+            {downloadingId === current.id ? (
+              <Loader2 className="w-5 h-5 min-[360px]:w-6 min-[360px]:h-6 animate-spin" />
+            ) : (
+              <ImageDown className="w-5 h-5 min-[360px]:w-6 min-[360px]:h-6" />
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Right Column (iPad Landscape & PC >= lg): Full Message + Quick Grid + Upload CTA */}
+      <aside className="hidden lg:flex flex-col gap-4 sticky top-20 rounded-3xl bg-[#0d1422]/90 backdrop-blur-md ring-1 ring-white/[0.08] border-t border-white/15 p-5 shadow-[0_24px_60px_rgba(0,0,0,0.75)]">
+        {/* Upload CTA */}
+        <Link
+          href="/upload"
+          className="w-full flex items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 active:scale-[0.99] text-slate-950 font-bold py-3.5 px-5 text-sm shadow-lg shadow-emerald-500/25 transition"
+        >
+          <Camera className="w-5 h-5" />
+          <span>ถ่ายรูป / ส่งคำอวยพร</span>
+        </Link>
+
+        {/* Active Entry Full Message Preview */}
+        <div className="rounded-2xl bg-white/[0.03] border border-white/[0.07] p-4 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-300">
+              <MessageSquareQuote className="w-4 h-4 -scale-x-100" />
+              <span>คำอวยพรจาก {current.guest_name}</span>
+            </span>
+            <span className="font-mono text-[11px] text-slate-400">
+              [{safeHeroIndex + 1}/{entries.length}]
+            </span>
+          </div>
+          {current.message ? (
+            <p className="text-sm text-slate-100 leading-[1.75] whitespace-pre-wrap [overflow-wrap:anywhere] text-pretty max-h-32 overflow-y-auto pr-1">
+              {formatSmartWrap(current.message)}
+            </p>
+          ) : (
+            <p className="text-xs text-slate-500 font-mono">
+              &gt;_ ส่งภาพถ่ายร่วมแสดงความยินดี
+            </p>
+          )}
+        </div>
+
+        {/* Interactive Photo Switcher Grid */}
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-300">
+              รูปภาพร่วมยินดี ({entries.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowAllGrid(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] px-3 py-1 text-[11px] text-slate-200 hover:text-emerald-300 transition"
+            >
+              <LayoutGrid className="w-3 h-3" />
+              <span>ค้นหา / ดูทั้งหมด</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 xl:grid-cols-3 gap-2.5 max-h-[340px] overflow-y-auto pr-1">
+            {entries.map((entry, idx) => {
+              const isHero = idx === safeHeroIndex;
+              const isMine = entry.id === myLatestId;
+              return (
+                <button
+                  key={`desktop-grid-${entry.id}`}
+                  type="button"
+                  onClick={() => selectPhotoByIndex(idx)}
+                  className={`group relative aspect-[4/3] rounded-xl overflow-hidden bg-slate-900 text-left transition ${
+                    isHero
+                      ? "ring-2 ring-emerald-400 shadow-lg shadow-emerald-500/20"
+                      : "ring-1 ring-white/10 opacity-80 hover:opacity-100 hover:ring-white/30"
+                  }`}
+                >
+                  <SafeImage
+                    src={entry.thumb_image_url}
+                    alt={entry.guest_name}
+                    loading="lazy"
+                    decoding="async"
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                  />
+                  <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/45 to-transparent px-2 py-1 text-[10px] font-medium text-white truncate">
+                    {isMine ? "ของคุณ" : entry.guest_name}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {hasMore && (
+            <button
+              type="button"
+              disabled={loadingMore}
+              onClick={() => void fetchPage(entries.length, true)}
+              className="w-full rounded-xl border border-white/10 hover:border-emerald-500/40 bg-white/[0.03] hover:bg-white/[0.06] py-2 text-xs font-mono text-emerald-300 transition disabled:opacity-50"
+            >
+              {loadingMore ? "กำลังโหลด..." : "+ โหลดรูปเพิ่มเติม"}
+            </button>
+          )}
+        </div>
+      </aside>
+
+      {/* Mobile & iPad Portrait (< lg): Friendship Collage Strip */}
+      <section className="lg:hidden relative z-20 mt-3.5 px-1 sm:px-0 shrink-0 space-y-2.5">
         {entries.length === 1 ? (
           <div className="flex justify-center py-1">
             {renderFriendshipCard(entries[0], 0, "single", 0)}
@@ -754,10 +990,16 @@ export function PhotoGrid({
           </div>
         )}
 
-        {/* Bottom Action Bar: Large Icon-Only Camera Button overlapping bottom edge of strip without blocking strip taps */}
-        <div className="relative z-30 -mt-7 flex items-end justify-between gap-2 text-[11px] font-mono text-slate-400 pointer-events-none">
-          <div className="flex items-center gap-2 min-w-[76px] pb-1.5 pointer-events-auto">
-            <span>
+      </section>
+
+      {/* Mobile & iPad Portrait (< lg): Fixed Bottom Bar with raised Camera CTA */}
+      <nav
+        aria-label="Gallery navigation"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-white/10 bg-[#090d16]/88 backdrop-blur-lg shadow-[0_-12px_36px_rgba(0,0,0,0.75)] pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="max-w-lg md:max-w-xl mx-auto px-3 min-[360px]:px-4 h-15 min-[360px]:h-16 flex items-center justify-between gap-2 text-[11px] font-mono text-slate-300">
+          <div className="flex items-center gap-1.5 min-[360px]:gap-2 flex-1 min-w-0">
+            <span className="truncate">
               [{safeHeroIndex + 1}/{entries.length}]
             </span>
             {hasMore && (
@@ -765,7 +1007,7 @@ export function PhotoGrid({
                 type="button"
                 disabled={loadingMore}
                 onClick={() => void fetchPage(entries.length, true)}
-                className="text-emerald-400 hover:text-emerald-300 disabled:opacity-50 transition"
+                className="shrink-0 text-emerald-400 hover:text-emerald-300 disabled:opacity-50 transition"
               >
                 {loadingMore ? "..." : "+ เพิ่ม"}
               </button>
@@ -776,23 +1018,24 @@ export function PhotoGrid({
             href="/upload"
             aria-label="ถ่ายรูป"
             title="ถ่ายรูป"
-            className="pointer-events-auto inline-flex items-center justify-center w-16 h-16 rounded-full bg-gradient-to-br from-emerald-400 to-teal-500 hover:from-emerald-300 hover:to-teal-400 hover:-translate-y-0.5 active:scale-95 text-slate-950 shadow-[0_14px_32px_rgba(0,0,0,0.9),0_6px_22px_rgba(16,185,129,0.45)] transition"
+            className="shrink-0 -mt-5 min-[360px]:-mt-6 inline-flex items-center justify-center w-14 h-14 min-[360px]:w-16 min-[360px]:h-16 rounded-full bg-gradient-to-br from-emerald-400 to-teal-500 hover:from-emerald-300 hover:to-teal-400 hover:-translate-y-0.5 active:scale-95 text-slate-950 ring-4 ring-[#090d16] shadow-[0_14px_32px_rgba(0,0,0,0.9),0_6px_22px_rgba(16,185,129,0.45)] transition"
           >
-            <Camera className="w-7 h-7" />
+            <Camera className="w-6 h-6 min-[360px]:w-7 min-[360px]:h-7" />
           </Link>
 
-          <div className="min-w-[76px] flex justify-end pb-1 pointer-events-auto">
+          <div className="flex-1 min-w-0 flex justify-end">
             <button
               type="button"
               onClick={() => setShowAllGrid(true)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#0f1624] hover:bg-slate-800 px-3 py-1.5 text-[11px] text-slate-300 hover:text-emerald-300 transition"
+              aria-label="ดูรูปภาพทั้งหมด"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#111928] hover:bg-slate-800 ring-1 ring-white/10 p-2 min-[360px]:px-3 min-[360px]:py-1.5 text-[11px] text-slate-200 hover:text-emerald-300 transition"
             >
-              <LayoutGrid className="w-3 h-3" />
-              <span>ทั้งหมด</span>
+              <LayoutGrid className="w-4 h-4 min-[360px]:w-3 min-[360px]:h-3 shrink-0" />
+              <span className="hidden min-[360px]:inline">ทั้งหมด</span>
             </button>
           </div>
         </div>
-      </section>
+      </nav>
 
       {/* Full Grid View Modal */}
       {showAllGrid && (

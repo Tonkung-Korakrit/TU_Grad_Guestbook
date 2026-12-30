@@ -5,13 +5,13 @@ import Link from "next/link";
 import {
   Camera,
   ImagePlus,
-  Download,
+  ImageDown,
   Loader2,
   Check,
   AlertCircle,
   WifiOff,
   RotateCcw,
-  Maximize2,
+  SearchSparkles,
 } from "lucide-react";
 import { FullscreenImageModal } from "@/components/ui/ZoomableImageViewer";
 import {
@@ -28,6 +28,7 @@ import {
   getRemainingCooldownSeconds,
   recordUploadTimestamp,
   setMyLatestEntryId,
+  setSavedGuestName,
 } from "@/lib/clientFingerprint";
 import { validateGuestbookContent } from "@/lib/profanityFilter";
 import { executeTwoStageUpload } from "@/lib/uploadPipeline";
@@ -216,6 +217,7 @@ export function PhotoUploader() {
           onStage1Complete: (entry) => {
             recordUploadTimestamp();
             setMyLatestEntryId(entry.id);
+            setSavedGuestName(entry.guest_name);
             setCooldownSec(10);
             if (uploadSeqRef.current === currentUploadSeq) {
               setPublishedEntry(entry);
@@ -297,7 +299,7 @@ export function PhotoUploader() {
                 <span>เก็บภาพความทรงจำวันรับปริญญา</span>
               </div>
               <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-                มาถ่ายรูปร่วมยินดีกันเตอะ !!!
+                มาถ่ายรูปร่วมยินดีกันเต๊อะ !!!
               </h1>
               <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
                 แตะปุ่มด้านล่างเพื่อเปิดกล้องถ่ายรูป หรือเลือกรูปจากอัลบั้ม
@@ -379,7 +381,7 @@ export function PhotoUploader() {
                 title="ดูภาพเต็มขนาด 100%"
                 className="absolute bottom-3 right-3 z-10 p-2 rounded-full bg-black/65 hover:bg-black/90 backdrop-blur-md border border-white/15 text-white/90 transition"
               >
-                <Maximize2 className="w-3.5 h-3.5" />
+                <SearchSparkles className="w-3.5 h-3.5" />
               </button>
             </div>
 
@@ -401,7 +403,7 @@ export function PhotoUploader() {
                   </>
                 ) : (
                   <>
-                    <Download className="w-4 h-4 text-emerald-400" />
+                    <ImageDown className="w-4 h-4 text-emerald-400" />
                     บันทึกรูปต้นฉบับลงเครื่อง ({formatBytes(rawFile.size)})
                   </>
                 )}

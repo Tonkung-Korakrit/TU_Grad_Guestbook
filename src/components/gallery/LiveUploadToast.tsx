@@ -16,7 +16,7 @@ export function LiveUploadToast({
   onDismiss,
 }: LiveUploadToastProps) {
   return (
-    <div className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:w-80 z-40 animate-slide-up">
+    <div className="fixed bottom-24 left-4 right-4 lg:bottom-6 lg:left-auto lg:right-6 lg:w-80 z-40 animate-slide-up">
       <div
         onClick={() => onView(entry)}
         className="cursor-pointer rounded-xl border border-emerald-500/40 bg-[#0d131f]/95 backdrop-blur-md p-2.5 shadow-2xl flex items-center gap-3"

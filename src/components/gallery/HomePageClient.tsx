@@ -23,7 +23,10 @@ export function HomePageClient() {
             </div>
           }
         >
-          <PhotoGrid key={refreshKey} onCountChange={setTotalCount} />
+          <PhotoGrid
+            refreshSignal={refreshKey}
+            onCountChange={setTotalCount}
+          />
         </Suspense>
       </main>
     </div>

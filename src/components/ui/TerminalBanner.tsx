@@ -44,17 +44,17 @@ export function TerminalBanner({ totalCount }: { totalCount?: number }) {
 
   return (
     <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#090d16]/90 backdrop-blur-md">
-      <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
+      <div className="max-w-lg md:max-w-xl lg:max-w-6xl mx-auto px-4 lg:px-6 py-3 flex items-center justify-between gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 text-emerald-400 font-mono text-[11px] sm:text-xs">
             <Terminal className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">
-              &gt; {displayed}
+              {displayed}
               <span className="inline-block w-1.5 h-3.5 ml-0.5 bg-emerald-400 align-middle animate-cursor" />
             </span>
           </div>
-          <div className="flex items-center gap-2 mt-0.5">
-            <h1 className="text-sm sm:text-base font-semibold text-slate-100 leading-snug">
+          <div className="flex items-center gap-2 mt-0.5 min-w-0">
+            <h1 className="min-w-0 truncate text-sm sm:text-base font-semibold text-slate-100 leading-snug">
               {graduateName}&apos;s Guestbook
             </h1>
             {typeof totalCount === "number" && (

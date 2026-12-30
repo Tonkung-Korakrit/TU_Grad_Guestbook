@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Heart, Share2, Download, Check } from "lucide-react";
+import { Heart, Send, ImageDown, Check } from "lucide-react";
 import type { GuestbookEntry } from "@/types/database";
 import { shareGuestbookEntry } from "@/lib/shareHelper";
 import { triggerDownload } from "@/lib/imageProcessor";
@@ -105,7 +105,7 @@ export function PhotoCard({
               {copied ? (
                 <Check className="w-3.5 h-3.5 text-emerald-400" />
               ) : (
-                <Share2 className="w-3.5 h-3.5" />
+                <Send className="w-3.5 h-3.5" />
               )}
             </button>
             <button
@@ -114,7 +114,7 @@ export function PhotoCard({
               title="ดาวน์โหลด"
               className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-400 transition"
             >
-              <Download className="w-3.5 h-3.5" />
+              <ImageDown className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>

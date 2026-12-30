@@ -4,8 +4,8 @@ import { useState } from "react";
 import Link from "next/link";
 import {
   Check,
-  Download,
-  Share2,
+  ImageDown,
+  Send,
   ArrowRight,
   Loader2,
   RotateCcw,
@@ -120,7 +120,7 @@ export function CongratsPopupTemplate({
               onClick={handleDownload}
               className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-800 hover:border-slate-700 bg-[#090d16] text-slate-200 py-2.5 px-3 text-xs font-medium transition"
             >
-              <Download className="w-3.5 h-3.5 text-emerald-400" />
+              <ImageDown className="w-3.5 h-3.5 text-emerald-400" />
               เซฟรูป
             </button>
 
@@ -135,7 +135,7 @@ export function CongratsPopupTemplate({
                 </>
               ) : (
                 <>
-                  <Share2 className="w-3.5 h-3.5 text-slate-300" />
+                  <Send className="w-3.5 h-3.5 text-slate-300" />
                   แชร์
                 </>
               )}
