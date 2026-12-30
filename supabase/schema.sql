@@ -57,3 +57,33 @@ DROP POLICY IF EXISTS "Public can insert guestbook entries" ON guestbook_entries
 
 -- Enable Supabase Realtime for live gallery updates
 ALTER PUBLICATION supabase_realtime ADD TABLE guestbook_entries;
+
+-- Replies / Floating Glass Memory Chat per photo entry
+CREATE TABLE IF NOT EXISTS guestbook_replies (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    entry_id UUID NOT NULL REFERENCES guestbook_entries(id) ON DELETE CASCADE,
+    sender_role VARCHAR(16) NOT NULL DEFAULT 'guest' CHECK (sender_role IN ('graduate', 'author', 'guest')),
+    sender_name VARCHAR(40) NOT NULL CHECK (char_length(trim(sender_name)) > 0 AND char_length(sender_name) <= 40),
+    message TEXT NOT NULL CHECK (char_length(trim(message)) > 0 AND char_length(message) <= 150),
+    client_fingerprint VARCHAR(100),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_guestbook_replies_entry_created
+ON guestbook_replies (entry_id, created_at ASC);
+
+ALTER TABLE guestbook_replies ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Public can view guestbook replies" ON guestbook_replies;
+CREATE POLICY "Public can view guestbook replies"
+ON guestbook_replies
+FOR SELECT
+TO anon, authenticated
+USING (
+    EXISTS (
+        SELECT 1 FROM guestbook_entries e
+        WHERE e.id = guestbook_replies.entry_id AND e.is_visible = TRUE
+    )
+);
+
+ALTER PUBLICATION supabase_realtime ADD TABLE guestbook_replies;

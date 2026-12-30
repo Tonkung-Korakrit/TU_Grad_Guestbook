@@ -4,19 +4,24 @@ import { useEffect, useState } from "react";
 import {
   X,
   Heart,
-  Share2,
-  Download,
+  Send,
+  ImageDown,
   Check,
   Loader2,
   ZoomIn,
   ZoomOut,
   RotateCcw,
-  User,
+  MessageSquareQuote,
 } from "lucide-react";
 import type { GuestbookEntry } from "@/types/database";
 import { shareGuestbookEntry } from "@/lib/shareHelper";
 import { triggerDownload } from "@/lib/imageProcessor";
+import { retryFetch } from "@/lib/retryFetch";
+import { getClientFingerprint } from "@/lib/clientFingerprint";
+import { getPendingUploads } from "@/lib/offlineQueue";
 import { ZoomableImageViewport } from "@/components/ui/ZoomableImageViewer";
+import { AnimalAvatar } from "@/components/ui/AnimalAvatar";
+import { FloatingGlassChat } from "./FloatingGlassChat";
 import { formatSmartWrap } from "@/lib/smartWrap";
 
 interface PhotoModalProps {
@@ -29,7 +34,7 @@ interface PhotoModalProps {
 const MIN_SCALE = 1;
 const MAX_SCALE = 4;
 
-function formatThaiDateTime(isoString: string): string {
+export function formatThaiDateTime(isoString: string): string {
   const date = new Date(isoString);
   const datePart = date.toLocaleDateString("th-TH", {
     day: "numeric",
@@ -53,13 +58,77 @@ export function PhotoModal({
   const [copied, setCopied] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [scale, setScale] = useState(1);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [replyCount, setReplyCount] = useState<number>(0);
 
   useEffect(() => {
+    let active = true;
+    const fp = getClientFingerprint();
+
+    const loadInitialCount = async () => {
+      const pending = (await getPendingUploads()).filter(
+        (p) => p.stage === "reply" && p.entryId === entry.id
+      ).length;
+
+      let serverCount = 0;
+      try {
+        if (typeof navigator === "undefined" || navigator.onLine) {
+          const res = await retryFetch(
+            `/api/entries/${encodeURIComponent(entry.id)}/replies`,
+            { headers: { "x-client-fingerprint": fp } },
+            { maxRetries: 2, baseDelayMs: 700, timeoutMs: 10_000 }
+          );
+          if (res.ok) {
+            const data = (await res.json()) as { replies?: unknown[] };
+            if (Array.isArray(data?.replies)) {
+              serverCount = data.replies.length;
+            }
+          }
+        }
+      } catch {
+        // fallback to cached count
+      }
+
+      if (serverCount === 0) {
+        try {
+          const raw = localStorage.getItem(
+            `grad_guestbook_replies_cache_${entry.id}`
+          );
+          if (raw) {
+            const parsed = JSON.parse(raw) as unknown[];
+            if (Array.isArray(parsed)) serverCount = parsed.length;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (active) {
+        setReplyCount(serverCount + pending);
+      }
+    };
+
+    void loadInitialCount();
+    return () => {
+      active = false;
+    };
+  }, [entry.id]);
+
+  useEffect(() => {
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevHtmlOverscroll = document.documentElement.style.overscrollBehavior;
+    document.body.style.overflow = "hidden";
+    document.documentElement.style.overscrollBehavior = "none";
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.overscrollBehavior = prevHtmlOverscroll;
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [onClose]);
 
   const handleShare = async () => {
@@ -86,43 +155,46 @@ export function PhotoModal({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-5 bg-black/90 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-5 bg-black/90 backdrop-blur-md overflow-hidden overscroll-none touch-none"
     >
-      {/* Instagram-style Post Card */}
+      {/* Minimal IG-style Post Modal */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg max-h-[94dvh] rounded-3xl bg-[#0d131f] border border-white/10 shadow-[0_24px_70px_rgba(0,0,0,0.95)] overflow-hidden flex flex-col animate-slide-up"
+        className="w-full max-w-lg md:max-w-xl max-h-[92dvh] rounded-2xl sm:rounded-3xl bg-[#0b101b] ring-1 ring-white/10 shadow-[0_28px_80px_rgba(0,0,0,0.95)] overflow-hidden overscroll-none flex flex-col animate-slide-up"
       >
-        {/* IG-style Post Header */}
-        <div className="flex items-start justify-between gap-2 px-4 py-3 border-b border-white/10 bg-[#090d16]">
-          <div className="flex items-start gap-2.5 min-w-0 flex-1">
-            <div className="w-9 h-9 rounded-full bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-400 shrink-0 mt-0.5">
-              <User className="w-4 h-4" />
-            </div>
-            <div className="min-w-0 flex-1 overflow-hidden">
-              <div className="flex items-center flex-wrap gap-x-2 gap-y-1 min-w-0 max-w-full">
-                <h2 className="min-w-0 max-w-full font-bold text-sm sm:text-base text-white leading-snug [overflow-wrap:anywhere] text-pretty">
-                  {formatSmartWrap(entry.guest_name)}
+        {/* IG-style Header (matches home page card) */}
+        <div className="shrink-0 flex items-center justify-between gap-2 px-4 py-2.5 border-b border-white/[0.07] bg-[#090d16] touch-none">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <AnimalAvatar
+              seed={entry.author_avatar_seed || entry.id}
+              alt={entry.guest_name}
+              className="w-8 h-8 sm:w-9 sm:h-9"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1 min-w-0">
+                <h2 className="min-w-0 truncate font-bold text-sm sm:text-base text-white leading-snug">
+                  {entry.guest_name}
                 </h2>
                 {entry.relation_tag && (
-                  <span className="shrink-0 max-w-full truncate font-mono text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-emerald-300">
+                  <span className="shrink-0 max-w-[110px] sm:max-w-[160px] truncate font-mono text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-emerald-300">
                     {entry.relation_tag}
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-slate-400 mt-0.5">
+              <p className="text-[11px] text-slate-400 leading-tight mt-0.5">
                 {formattedTime}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-0.5 shrink-0">
             <button
               type="button"
               onClick={() => setScale((s) => Math.max(MIN_SCALE, s - 0.5))}
               disabled={scale <= MIN_SCALE}
               aria-label="ซูมออก"
-              className="p-1.5 rounded-full text-slate-300 hover:text-white hover:bg-white/10 disabled:opacity-30 transition"
+              title="ซูมออก"
+              className="p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-white/10 disabled:opacity-30 transition"
             >
               <ZoomOut className="w-4 h-4" />
             </button>
@@ -131,7 +203,8 @@ export function PhotoModal({
               onClick={() => setScale((s) => Math.min(MAX_SCALE, s + 0.5))}
               disabled={scale >= MAX_SCALE}
               aria-label="ซูมเข้า"
-              className="p-1.5 rounded-full text-slate-300 hover:text-white hover:bg-white/10 disabled:opacity-30 transition"
+              title="ซูมเข้า"
+              className="p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-white/10 disabled:opacity-30 transition"
             >
               <ZoomIn className="w-4 h-4" />
             </button>
@@ -140,7 +213,8 @@ export function PhotoModal({
                 type="button"
                 onClick={() => setScale(1)}
                 aria-label="รีเซ็ตการซูม"
-                className="p-1.5 rounded-full text-emerald-400 hover:bg-white/10 transition"
+                title="รีเซ็ตการซูม"
+                className="p-1.5 rounded-full text-slate-200 hover:text-white hover:bg-white/10 transition"
               >
                 <RotateCcw className="w-4 h-4" />
               </button>
@@ -149,85 +223,128 @@ export function PhotoModal({
               type="button"
               onClick={onClose}
               aria-label="ปิด"
-              className="p-1.5 rounded-full text-slate-300 hover:text-white hover:bg-white/10 transition"
+              title="ปิด (Esc)"
+              className="p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition ml-0.5"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
-        {/* IG-style Photo Viewport */}
-        <ZoomableImageViewport
-          src={entry.original_image_url || entry.thumb_image_url}
-          alt={`รูปภาพจาก ${entry.guest_name}`}
-          scale={scale}
-          onScaleChange={setScale}
-          maxHeightClass="max-h-[54dvh]"
-        />
+        {/* Zoomable HD Image Area + Optional Floating Glass Memory Chat Overlay */}
+        <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden bg-black">
+          <ZoomableImageViewport
+            src={entry.original_image_url || entry.thumb_image_url}
+            alt={`รูปภาพจาก ${entry.guest_name}`}
+            scale={scale}
+            onScaleChange={setScale}
+            maxHeightClass="max-h-[58dvh]"
+          />
 
-        {/* IG-style Caption + Large Icon-Only Tinder-style Circular Buttons */}
-        <div className="px-5 py-4 space-y-4 bg-[#0d131f] border-t border-white/10">
-          {entry.message && (
-            <div className="max-h-[16dvh] overflow-y-auto px-1">
-              <p className="text-sm text-slate-100 leading-relaxed text-center whitespace-pre-wrap [overflow-wrap:anywhere] text-pretty">
-                {formatSmartWrap(entry.message)}
-              </p>
-            </div>
+          {chatOpen && (
+            <FloatingGlassChat
+              entry={entry}
+              onReplyCountChange={setReplyCount}
+              onClose={() => setChatOpen(false)}
+            />
           )}
+        </div>
 
-          <div className="flex items-center justify-center gap-6 py-1">
-            <button
-              type="button"
-              onClick={handleShare}
-              aria-label="แชร์รูป"
-              title={copied ? "คัดลอกแล้ว" : "แชร์"}
-              className="w-16 h-16 rounded-full bg-white/5 hover:bg-cyan-500/15 border border-cyan-400/40 text-cyan-300 flex items-center justify-center shadow-lg active:scale-95 transition"
-            >
-              {copied ? (
-                <Check className="w-7 h-7 text-emerald-400" />
-              ) : (
-                <Share2 className="w-7 h-7" />
-              )}
-            </button>
-
+        {/* Minimal IG Footer: Monochrome Icon Actions + Description Caption */}
+        <div className="shrink-0 bg-[#0b101b] border-t border-white/[0.07] px-4 py-3 space-y-2">
+          {/* Minimal Monochrome Icon Row (Like · Chat · Share · Download) */}
+          <div className="flex items-center gap-4 touch-none">
             <button
               type="button"
               onClick={() => onToggleLike(entry.id)}
               aria-label="ถูกใจ"
               title="ถูกใจ"
-              className={`relative w-[72px] h-[72px] rounded-full flex items-center justify-center shadow-xl active:scale-95 transition ${
-                liked
-                  ? "bg-rose-500 border border-rose-300/60 text-white shadow-rose-500/30"
-                  : "bg-white/5 hover:bg-rose-500/15 border border-rose-400/50 text-rose-400"
+              className="inline-flex items-center gap-1.5 py-1 text-slate-200 hover:text-white active:scale-95 transition"
+            >
+              <Heart
+                className={`w-[22px] h-[22px] transition ${
+                  liked ? "fill-white text-white" : "text-slate-200"
+                }`}
+              />
+              {entry.likes_count > 0 && (
+                <span className="font-mono text-xs font-medium text-slate-300">
+                  {entry.likes_count}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setChatOpen((open) => {
+                  const next = !open;
+                  if (next) setScale(1);
+                  return next;
+                });
+              }}
+              aria-label="เปิด/ปิดแชทคำอวยพร"
+              title={chatOpen ? "ซ่อนแชท" : "เปิดแชท / ตอบกลับ"}
+              className={`inline-flex items-center gap-1.5 py-1 active:scale-95 transition ${
+                chatOpen
+                  ? "text-amber-300"
+                  : "text-slate-200 hover:text-white"
               }`}
             >
-              <Heart className={`w-8 h-8 ${liked ? "fill-white" : ""}`} />
-              <span
-                className={`absolute -top-1 -right-1 min-w-[26px] h-[26px] px-1.5 rounded-full font-mono text-xs font-bold flex items-center justify-center shadow ${
-                  liked
-                    ? "bg-white text-rose-600"
-                    : "bg-rose-500 text-white"
-                }`}
-              >
-                {entry.likes_count}
-              </span>
+              <MessageSquareQuote className="w-[22px] h-[22px]" />
+              {replyCount > 0 && (
+                <span className="font-mono text-xs font-medium">
+                  {replyCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleShare}
+              aria-label="แชร์รูป"
+              title={copied ? "คัดลอกแล้ว" : "แชร์"}
+              className="inline-flex items-center gap-1.5 py-1 text-slate-200 hover:text-white active:scale-95 transition"
+            >
+              {copied ? (
+                <>
+                  <Check className="w-[22px] h-[22px] text-white" />
+                  <span className="text-[11px] text-slate-300">คัดลอกแล้ว</span>
+                </>
+              ) : (
+                <Send className="w-[21px] h-[21px]" />
+              )}
             </button>
 
             <button
               type="button"
               onClick={handleDownloadHD}
               disabled={downloading}
-              aria-label="ดาวน์โหลดรูป"
-              title="ดาวน์โหลด"
-              className="w-16 h-16 rounded-full bg-white/5 hover:bg-emerald-500/15 border border-emerald-400/40 text-emerald-400 flex items-center justify-center shadow-lg active:scale-95 disabled:opacity-60 transition"
+              aria-label="ดาวน์โหลดรูป HD"
+              title="ดาวน์โหลดรูป HD"
+              className="inline-flex items-center py-1 text-slate-200 hover:text-white active:scale-95 disabled:opacity-40 transition"
             >
               {downloading ? (
-                <Loader2 className="w-7 h-7 animate-spin" />
+                <Loader2 className="w-[22px] h-[22px] animate-spin" />
               ) : (
-                <Download className="w-7 h-7" />
+                <ImageDown className="w-[22px] h-[22px]" />
               )}
             </button>
           </div>
+
+          {/* IG-style Description Caption (hidden while Floating Chat is open so text doesn't duplicate) */}
+          {!chatOpen && entry.message && (
+            <div className="max-h-[18dvh] overflow-y-auto overscroll-contain touch-pan-y pr-1">
+              <p className="text-sm text-slate-200 leading-[1.7] whitespace-pre-wrap [overflow-wrap:anywhere] text-pretty">
+                <span className="font-semibold text-white">
+                  {entry.guest_name}
+                </span>{" "}
+                <span className="text-slate-400 font-mono text-xs mr-1">
+                  Said:
+                </span>
+                <span>{formatSmartWrap(entry.message)}</span>
+              </p>
+            </div>
+          )}
         </div>
       </div>
     </div>

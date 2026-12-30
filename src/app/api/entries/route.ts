@@ -7,6 +7,7 @@ import {
 import { getR2PublicUrl, isR2Configured } from "@/lib/r2";
 import { validateGuestbookContent } from "@/lib/profanityFilter";
 import { createUploadToken } from "@/lib/uploadToken";
+import { resolveEntryAuthorAvatarSeed } from "@/lib/avatarSeed";
 import {
   MAX_GUEST_NAME_LENGTH,
   MAX_MESSAGE_LENGTH,
@@ -15,6 +16,20 @@ import {
 
 const RECENT_POSTS = new Map<string, number>();
 const RATE_LIMIT_WINDOW_MS = 8_000;
+const ENTRY_SELECT_COLUMNS =
+  "id, guest_name, relation_tag, message, thumb_image_url, original_image_url, thumb_storage_key, original_storage_key, likes_count, is_visible, client_fingerprint, created_at";
+
+function toPublicEntry(row: Record<string, unknown>) {
+  const { client_fingerprint, id, ...rest } = row;
+  return {
+    ...rest,
+    id,
+    author_avatar_seed: resolveEntryAuthorAvatarSeed(
+      String(id),
+      typeof client_fingerprint === "string" ? client_fingerprint : null
+    ),
+  };
+}
 
 function checkRateLimit(key: string): boolean {
   const now = Date.now();
@@ -54,7 +69,7 @@ export async function GET(req: NextRequest) {
   if (singleId) {
     const { data, error } = await supabase
       .from("guestbook_entries")
-      .select("*")
+      .select(ENTRY_SELECT_COLUMNS)
       .eq("id", singleId)
       .eq("is_visible", true)
       .single();
@@ -64,7 +79,7 @@ export async function GET(req: NextRequest) {
     }
 
     return NextResponse.json(
-      { entry: data },
+      { entry: toPublicEntry(data) },
       {
         headers: {
           "Cache-Control": "public, s-maxage=30, stale-while-revalidate=120",
@@ -81,7 +96,7 @@ export async function GET(req: NextRequest) {
 
   const { data, error, count } = await supabase
     .from("guestbook_entries")
-    .select("*", { count: offset === 0 ? "exact" : undefined })
+    .select(ENTRY_SELECT_COLUMNS, { count: offset === 0 ? "exact" : undefined })
     .eq("is_visible", true)
     .order("created_at", { ascending: false })
     .range(offset, offset + limit - 1);
@@ -92,7 +107,7 @@ export async function GET(req: NextRequest) {
 
   return NextResponse.json(
     {
-      entries: data ?? [],
+      entries: (data ?? []).map((row) => toPublicEntry(row)),
       count: typeof count === "number" ? count : undefined,
     },
     {
@@ -201,7 +216,7 @@ export async function POST(req: NextRequest) {
         client_fingerprint: fp,
         is_visible: true,
       })
-      .select()
+      .select(ENTRY_SELECT_COLUMNS)
       .single();
 
     if (error || !data) {
@@ -214,7 +229,7 @@ export async function POST(req: NextRequest) {
 
     const uploadToken = createUploadToken(data.id);
     return NextResponse.json(
-      { entry: data, uploadToken },
+      { entry: toPublicEntry(data), uploadToken },
       { status: 201 }
     );
   } catch (err) {

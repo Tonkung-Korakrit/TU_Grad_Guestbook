@@ -2,7 +2,21 @@ const FINGERPRINT_KEY = "grad_guestbook_fp";
 const LAST_UPLOAD_KEY = "grad_guestbook_last_upload";
 const LIKED_ENTRIES_KEY = "grad_guestbook_liked_ids";
 const MY_LATEST_ENTRY_KEY = "grad_guestbook_my_latest_entry";
+const SAVED_GUEST_NAME_KEY = "grad_guestbook_guest_name";
 const COOLDOWN_MS = 10_000;
+
+export function getSavedGuestName(): string {
+  if (typeof window === "undefined") return "";
+  return localStorage.getItem(SAVED_GUEST_NAME_KEY) || "";
+}
+
+export function setSavedGuestName(name: string): void {
+  if (typeof window === "undefined") return;
+  const trimmed = name.trim();
+  if (trimmed) {
+    localStorage.setItem(SAVED_GUEST_NAME_KEY, trimmed);
+  }
+}
 
 export function getClientFingerprint(): string {
   if (typeof window === "undefined") return "server";

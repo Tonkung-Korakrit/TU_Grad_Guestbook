@@ -4,16 +4,18 @@ const STORE_NAME = "pending_uploads";
 
 export interface PendingUploadRecord {
   id: string;
-  stage: "full" | "original_only";
+  stage: "full" | "original_only" | "like" | "reply";
   entryId?: string;
   uploadToken?: string;
+  likeAction?: "increment" | "decrement";
+  senderName?: string;
   guestName: string;
   relationTag: string | null;
   message: string | null;
   thumbBlob?: Blob;
   thumbType?: string;
-  originalBlob: Blob;
-  originalType: string;
+  originalBlob?: Blob;
+  originalType?: string;
   clientFingerprint: string;
   createdAt: number;
 }

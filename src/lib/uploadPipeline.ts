@@ -1,4 +1,4 @@
-import { isSupabaseConfigured } from "./supabase";
+import { getSupabaseClient, isSupabaseConfigured } from "./supabase";
 import { retryFetch, uploadWithProgress } from "./retryFetch";
 import {
   getRemainingCooldownSeconds,
@@ -284,6 +284,7 @@ export async function flushOfflineQueue(): Promise<{
 
   const items = await getPendingUploads();
   let synced = 0;
+  let lastReplySyncAt = 0;
 
   for (const item of items) {
     // Respect server 8s rate-limit window between consecutive 'full' entry creations
@@ -296,14 +297,29 @@ export async function flushOfflineQueue(): Promise<{
       }
     }
 
+    // Respect server 5s rate-limit window between consecutive queued replies
+    if (item.stage === "reply" && lastReplySyncAt > 0) {
+      const elapsed = Date.now() - lastReplySyncAt;
+      if (elapsed < 5_300) {
+        await new Promise((resolve) => setTimeout(resolve, 5_300 - elapsed));
+      }
+    }
+
     const ok = await processQueuedItem(item);
     if (ok) {
       if (item.stage === "full") {
         recordUploadTimestamp();
       }
+      if (item.stage === "reply") {
+        lastReplySyncAt = Date.now();
+      }
       await removePendingUpload(item.id);
       synced++;
     }
+  }
+
+  if (synced > 0 && typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("grad-guestbook-synced"));
   }
 
   const remaining = (await getPendingUploads()).length;
@@ -312,11 +328,60 @@ export async function flushOfflineQueue(): Promise<{
 
 async function processQueuedItem(item: PendingUploadRecord): Promise<boolean> {
   try {
-    if (item.stage === "original_only" && item.entryId) {
+    if (item.stage === "like" && item.entryId && item.likeAction) {
+      const supabase = getSupabaseClient();
+      if (!supabase) return false;
+      const rpcName =
+        item.likeAction === "increment" ? "increment_like" : "decrement_like";
+      const { error } = await supabase.rpc(rpcName, {
+        entry_id: item.entryId,
+      });
+      return !error;
+    }
+
+    if (item.stage === "reply" && item.entryId && item.message) {
+      const senderName = (item.senderName || item.guestName || "").trim();
+      if (
+        validateGuestbookContent({
+          guestName: senderName,
+          message: item.message,
+        })
+      ) {
+        return true;
+      }
+
+      const res = await retryFetch(
+        `/api/entries/${encodeURIComponent(item.entryId)}/replies`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-client-fingerprint": item.clientFingerprint,
+          },
+          body: JSON.stringify({
+            sender_name: senderName,
+            message: item.message,
+            client_fingerprint: item.clientFingerprint,
+          }),
+        },
+        { maxRetries: 2, baseDelayMs: 800, timeoutMs: 12_000 }
+      );
+
+      if (res.ok || res.status === 400 || res.status === 404) {
+        return true;
+      }
+      return false;
+    }
+
+    if (
+      item.stage === "original_only" &&
+      item.entryId &&
+      item.originalBlob
+    ) {
       const url = await runStage2OriginalUpload(
         item.entryId,
         item.originalBlob,
-        item.originalType,
+        item.originalType || "image/jpeg",
         undefined,
         true,
         item.uploadToken
@@ -324,7 +389,7 @@ async function processQueuedItem(item: PendingUploadRecord): Promise<boolean> {
       return Boolean(url);
     }
 
-    if (item.stage === "full" && item.thumbBlob) {
+    if (item.stage === "full" && item.thumbBlob && item.originalBlob) {
       if (
         validateGuestbookContent({
           guestName: item.guestName,

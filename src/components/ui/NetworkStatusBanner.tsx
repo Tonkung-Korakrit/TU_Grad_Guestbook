@@ -43,7 +43,7 @@ export function NetworkStatusBanner({
       const { synced, remaining } = await flushOfflineQueue();
       setPendingCount(remaining);
       if (synced > 0) {
-        setJustSyncedMsg(`อัปโหลดคิวที่ค้างสำเร็จ ${synced} รายการ!`);
+        setJustSyncedMsg(`ซิงค์คิวที่ค้างสำเร็จ ${synced} รายการ!`);
         onSynced?.();
         setTimeout(() => setJustSyncedMsg(null), 5000);
       }
@@ -128,7 +128,7 @@ export function NetworkStatusBanner({
       {pendingCount > 0 && (
         <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
           <span>
-            ค้างอัปโหลด {pendingCount} รายการ
+            ค้างซิงค์ {pendingCount} รายการ
           </span>
           {isOnline && (
             <button
