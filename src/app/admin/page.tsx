@@ -16,8 +16,13 @@ import {
   RefreshCw,
   Download,
   LogOut,
+  Tag,
+  Layers,
+  Heart,
+  SearchSparkles,
 } from "lucide-react";
 import {
+  CustomRelationTag,
   GuestbookEntry,
   MAX_GUEST_NAME_LENGTH,
   MAX_MESSAGE_LENGTH,
@@ -25,12 +30,23 @@ import {
   RELATION_TAGS,
 } from "@/types/database";
 import { SafeImage, FALLBACK_IMAGE_SRC } from "@/components/ui/SafeImage";
+import { AnimalAvatar } from "@/components/ui/AnimalAvatar";
+import { RelationDropdown } from "@/components/ui/RelationDropdown";
+import { PhotoModal, formatThaiDateTime } from "@/components/gallery/PhotoModal";
+import {
+  AdminDashboardSkeleton,
+  AdminSessionSkeleton,
+} from "@/components/admin/AdminSkeletons";
 import {
   LimitedInput,
   LimitedTextarea,
 } from "@/components/ui/LimitedFields";
+import { getSupabaseClient } from "@/lib/supabase";
+import { getLikedEntryIds, toggleLikedEntryId } from "@/lib/clientFingerprint";
 import { processDualImage, triggerDownload } from "@/lib/imageProcessor";
 import { uploadWithProgress } from "@/lib/retryFetch";
+import { getEntryMediaItems } from "@/lib/mediaHelpers";
+import { formatSmartWrap } from "@/lib/smartWrap";
 import { buildZipBlob, type ZipEntryInput } from "@/lib/zipBuilder";
 
 type FilterMode = "all" | "visible" | "hidden";
@@ -45,6 +61,7 @@ export default function AdminPage() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<"toggle" | "delete" | null>(null);
 
   const [filterMode, setFilterMode] = useState<FilterMode>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -68,6 +85,84 @@ export default function AdminPage() {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
+  // Relation Tags management modal state
+  const [showTagsModal, setShowTagsModal] = useState(false);
+  const [customTags, setCustomTags] = useState<CustomRelationTag[]>([]);
+  const [newTagLabel, setNewTagLabel] = useState("");
+  const [tagBusy, setTagBusy] = useState(false);
+  const [tagError, setTagError] = useState<string | null>(null);
+
+  // Preview modal + likes state (so graduate can inspect albums & reply directly)
+  const [previewEntry, setPreviewEntry] = useState<GuestbookEntry | null>(null);
+  const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    const t = setTimeout(() => setLikedIds(getLikedEntryIds()), 0);
+    return () => clearTimeout(t);
+  }, []);
+
+  const mergedCreateTags = useMemo(() => {
+    const baseWithoutOther = RELATION_TAGS.filter((t) => t !== "Other");
+    const seen = new Set<string>(baseWithoutOther);
+    const merged: string[] = [...baseWithoutOther];
+    for (const tag of customTags) {
+      if (tag.is_active && !seen.has(tag.label) && tag.label !== "Other") {
+        seen.add(tag.label);
+        merged.push(tag.label);
+      }
+    }
+    merged.push("Other");
+    return merged;
+  }, [customTags]);
+
+  const handleToggleLike = async (entryId: string) => {
+    const nextLiked = toggleLikedEntryId(entryId);
+    const delta = nextLiked ? 1 : -1;
+    setLikedIds((prev) => {
+      const copy = new Set(prev);
+      if (nextLiked) copy.add(entryId);
+      else copy.delete(entryId);
+      return copy;
+    });
+    setEntries((prev) =>
+      prev.map((e) =>
+        e.id === entryId
+          ? { ...e, likes_count: Math.max(0, e.likes_count + delta) }
+          : e
+      )
+    );
+    setPreviewEntry((cur) =>
+      cur?.id === entryId
+        ? { ...cur, likes_count: Math.max(0, cur.likes_count + delta) }
+        : cur
+    );
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+    const rpcName = nextLiked ? "increment_like" : "decrement_like";
+    try {
+      await supabase.rpc(rpcName, { entry_id: entryId });
+    } catch {
+      // ignore offline error
+    }
+  };
+
+  const fetchCustomTags = useCallback(async () => {
+    try {
+      const res = await fetch("/api/admin/relation-tags");
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        customTags?: CustomRelationTag[];
+        warning?: string;
+      };
+      setCustomTags(data.customTags || []);
+      if (data.warning) {
+        setTagError("ยังไม่ได้สร้างตาราง guestbook_relation_tags ใน Supabase");
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const fetchEntries = useCallback(async (offset = 0, append = false) => {
     if (append) setLoadingMore(true);
     else setLoading(true);
@@ -90,22 +185,27 @@ export default function AdminPage() {
       });
       setHasMore(Boolean(data.hasMore));
       setAuthenticated(true);
+      if (!append) {
+        void fetchCustomTags();
+      }
     } catch {
       setErrorMsg("ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้");
     } finally {
       setLoading(false);
       setLoadingMore(false);
     }
-  }, []);
+  }, [fetchCustomTags]);
 
   useEffect(() => {
     let active = true;
     fetch("/api/admin/session")
       .then((res) => res.json())
-      .then((data: { authenticated?: boolean }) => {
+      .then(async (data: { authenticated?: boolean }) => {
         if (!active) return;
         if (data.authenticated) {
-          void fetchEntries(0, false);
+          setAuthenticated(true);
+          setCheckingSession(false);
+          await fetchEntries(0, false);
         }
       })
       .catch(() => null)
@@ -164,6 +264,7 @@ export default function AdminPage() {
 
   const handleToggleVisibility = async (entry: GuestbookEntry) => {
     setBusyId(entry.id);
+    setBusyAction("toggle");
     try {
       const res = await fetch("/api/admin/moderate", {
         method: "PATCH",
@@ -185,6 +286,7 @@ export default function AdminPage() {
       }
     } finally {
       setBusyId(null);
+      setBusyAction(null);
     }
   };
 
@@ -336,6 +438,7 @@ export default function AdminPage() {
   const handleDelete = async (id: string) => {
     if (!confirm("ต้องการลบรูปนี้และไฟล์บน Cloud ถาวรหรือไม่?")) return;
     setBusyId(id);
+    setBusyAction("delete");
     try {
       const res = await fetch("/api/admin/moderate", {
         method: "DELETE",
@@ -354,6 +457,7 @@ export default function AdminPage() {
       }
     } finally {
       setBusyId(null);
+      setBusyAction(null);
     }
   };
 
@@ -382,32 +486,38 @@ export default function AdminPage() {
       for (let i = 0; i < targetList.length; i++) {
         const entry = targetList[i];
         setExportProgress(`${i + 1}/${targetList.length}`);
-        const sourceUrl = entry.original_image_url || entry.thumb_image_url;
-        if (!sourceUrl) continue;
+        const mediaList = getEntryMediaItems(entry);
+        const safeName =
+          entry.guest_name.replace(/[^a-zA-Z0-9ก-๙_-]/g, "_") || "guest";
+        const num = String(i + 1).padStart(3, "0");
 
-        const fetchUrl = sourceUrl.startsWith("/")
-          ? sourceUrl
-          : `/api/download?url=${encodeURIComponent(sourceUrl)}&name=photo.jpg`;
+        for (let m = 0; m < mediaList.length; m++) {
+          const media = mediaList[m];
+          const sourceUrl = media.original_image_url || media.thumb_image_url;
+          if (!sourceUrl) continue;
 
-        try {
-          const res = await fetch(fetchUrl);
-          if (!res.ok) continue;
-          const buf = await res.arrayBuffer();
-          const contentType = res.headers.get("content-type") || "";
-          const ext = contentType.includes("webp")
-            ? "webp"
-            : contentType.includes("png")
-            ? "png"
-            : "jpg";
-          const safeName =
-            entry.guest_name.replace(/[^a-zA-Z0-9ก-๙_-]/g, "_") || "guest";
-          const num = String(i + 1).padStart(3, "0");
-          zipItems.push({
-            filename: `photos/${num}-${safeName}-${entry.id.slice(0, 6)}.${ext}`,
-            data: new Uint8Array(buf),
-          });
-        } catch {
-          // skip failed individual image so remaining photos still export
+          const fetchUrl = sourceUrl.startsWith("/")
+            ? sourceUrl
+            : `/api/download?url=${encodeURIComponent(sourceUrl)}&name=photo.jpg`;
+
+          try {
+            const res = await fetch(fetchUrl);
+            if (!res.ok) continue;
+            const buf = await res.arrayBuffer();
+            const contentType = res.headers.get("content-type") || "";
+            const ext = contentType.includes("webp")
+              ? "webp"
+              : contentType.includes("png")
+              ? "png"
+              : "jpg";
+            const partSuffix = mediaList.length > 1 ? `-p${m + 1}` : "";
+            zipItems.push({
+              filename: `photos/${num}-${safeName}-${entry.id.slice(0, 6)}${partSuffix}.${ext}`,
+              data: new Uint8Array(buf),
+            });
+          } catch {
+            // skip failed individual image so remaining photos still export
+          }
         }
       }
 
@@ -421,233 +531,403 @@ export default function AdminPage() {
     }
   };
 
+  const handleAddCustomTag = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTagError(null);
+    const trimmed = newTagLabel.trim();
+    if (!trimmed) return;
+    setTagBusy(true);
+    try {
+      const res = await fetch("/api/admin/relation-tags", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label: trimmed }),
+      });
+      if (res.status === 401) {
+        setShowTagsModal(false);
+        setAuthenticated(false);
+        setErrorMsg("เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่");
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setTagError(data.error || "เพิ่มคำความสัมพันธ์ไม่สำเร็จ");
+        return;
+      }
+      setCustomTags((prev) => [...prev, data.tag as CustomRelationTag]);
+      setNewTagLabel("");
+    } finally {
+      setTagBusy(false);
+    }
+  };
+
+  const handleToggleCustomTag = async (tag: CustomRelationTag) => {
+    setTagBusy(true);
+    setTagError(null);
+    try {
+      const res = await fetch("/api/admin/relation-tags", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: tag.id, is_active: !tag.is_active }),
+      });
+      if (res.status === 401) {
+        setShowTagsModal(false);
+        setAuthenticated(false);
+        setErrorMsg("เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่");
+        return;
+      }
+      if (res.ok) {
+        const { tag: updated } = await res.json();
+        setCustomTags((prev) =>
+          prev.map((t) => (t.id === updated.id ? updated : t))
+        );
+      }
+    } finally {
+      setTagBusy(false);
+    }
+  };
+
+  const handleDeleteCustomTag = async (id: string) => {
+    setTagBusy(true);
+    setTagError(null);
+    try {
+      const res = await fetch("/api/admin/relation-tags", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      if (res.status === 401) {
+        setShowTagsModal(false);
+        setAuthenticated(false);
+        setErrorMsg("เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่");
+        return;
+      }
+      if (res.ok) {
+        setCustomTags((prev) => prev.filter((t) => t.id !== id));
+      }
+    } finally {
+      setTagBusy(false);
+    }
+  };
+
   const visibleCount = entries.filter((e) => e.is_visible).length;
   const hiddenCount = entries.length - visibleCount;
 
   return (
     <div className="min-h-screen flex flex-col">
-      <header className="sticky top-0 z-30 border-b border-slate-800 bg-[#090d16]/90 backdrop-blur-md">
-        <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between">
+      <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#090d16]/88 backdrop-blur-md">
+        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
           <Link
             href="/"
-            className="inline-flex items-center gap-1.5 text-xs sm:text-sm text-slate-300 hover:text-emerald-400 transition"
+            className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.04] hover:bg-white/[0.08] ring-1 ring-white/10 px-3 py-1.5 text-xs sm:text-sm text-slate-200 hover:text-emerald-300 transition"
           >
             <ArrowLeft className="w-4 h-4" />
             กลับหน้าหลัก
           </Link>
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-400">
-              <Shield className="w-4 h-4" />
-              <span>Korakrit_P</span>
+          <div className="flex items-center gap-2 sm:gap-2.5">
+            <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 px-3 py-1 text-[11px] font-medium text-emerald-300">
+              <Shield className="w-3.5 h-3.5" />
+              <span>Admin · Korakrit_P</span>
             </div>
             {authenticated && (
               <button
                 type="button"
                 onClick={() => void handleLogout()}
                 title="ออกจากระบบ"
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-800 hover:border-slate-700 bg-[#0d131f] px-2.5 py-1.5 text-[11px] text-slate-300 hover:text-rose-300 transition"
+                className="inline-flex items-center gap-1 rounded-full border border-white/10 hover:border-rose-500/40 bg-[#0d1422] px-3 py-1 text-[11px] text-slate-300 hover:text-rose-300 transition"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                ออก
+                <span>ออก</span>
               </button>
             )}
           </div>
         </div>
       </header>
 
-      <main className="flex-1 max-w-5xl w-full mx-auto px-4 py-6">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-5 sm:py-6">
         {checkingSession ? (
-          <div className="flex items-center justify-center py-20 text-xs text-slate-400 gap-2">
-            <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
-            กำลังตรวจสอบสิทธิ์...
-          </div>
+          <AdminSessionSkeleton />
         ) : !authenticated ? (
-          <form
-            onSubmit={handleLogin}
-            className="max-w-sm mx-auto rounded-xl border border-slate-800 bg-[#0d131f] p-6 space-y-4 mt-8"
-          >
-            <div className="flex items-center gap-2 text-emerald-400 text-xs font-medium">
-              {/* <Lock className="w-4 h-4" /> */}
-              <span>Authentication Korakrit_P</span>
-            </div>
-            <h1 className="text-base font-semibold text-slate-100">
-              Manage Guestbook
-            </h1>
-            <input
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="xxxxxxx"
-              className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3.5 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+          <div className="relative max-w-sm mx-auto mt-10">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-4 rounded-3xl bg-[radial-gradient(ellipse_at_center,rgba(16,185,129,0.16)_0%,transparent_72%)] blur-2xl"
             />
-            {errorMsg && <p className="text-xs text-rose-400">{errorMsg}</p>}
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold py-2.5 text-sm transition flex items-center justify-center gap-2"
+            <form
+              onSubmit={handleLogin}
+              className="relative rounded-3xl ring-1 ring-white/10 border-t border-white/20 bg-[#0d1422]/95 backdrop-blur-md p-6 sm:p-7 space-y-4 shadow-[0_24px_70px_rgba(0,0,0,0.9)]"
             >
-              {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-              Login
-            </button>
-          </form>
+              <div className="inline-flex items-center gap-2 rounded-full bg-emerald-500/10 border border-emerald-500/25 px-3 py-1 text-emerald-300 text-xs font-medium">
+                {/* <Lock className="w-4 h-4" /> */}
+                <span>Authentication Korakrit_P</span>
+              </div>
+              <h1 className="text-lg font-bold text-white tracking-tight">
+                Manage Guestbook
+              </h1>
+              <input
+                type="password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="xxxxxxx"
+                className="w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition"
+              />
+              {errorMsg && <p className="text-xs text-rose-400">{errorMsg}</p>}
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 active:scale-[0.98] text-slate-950 font-bold py-3 text-sm shadow-lg shadow-emerald-500/20 transition flex items-center justify-center gap-2"
+              >
+                {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                Login
+              </button>
+            </form>
+          </div>
+        ) : loading && entries.length === 0 ? (
+          <AdminDashboardSkeleton />
         ) : (
-          <div className="space-y-4">
-            {/* Top Controls */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h1 className="text-base font-semibold text-slate-100">
-                  จัดการข้อมูลทั้งหมด ({entries.length})
-                </h1>
-                <p className="text-[11px] text-slate-400">
-                  แสดงอยู่: {visibleCount} · ซ่อนอยู่: {hiddenCount}
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => void handleExportZip()}
-                  disabled={Boolean(exportProgress) || entries.length === 0}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 hover:border-slate-700 bg-[#0d131f] px-3 py-2 text-xs text-cyan-300 transition disabled:opacity-50"
-                >
-                  {exportProgress ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Download className="w-3.5 h-3.5" />
-                  )}
-                  {exportProgress ? `กำลังโหลด ${exportProgress}` : "Export ZIP"}
-                </button>
-                <button
-                  onClick={() => void fetchEntries(0, false)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 hover:border-slate-700 bg-[#0d131f] px-3 py-2 text-xs text-slate-300 transition"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  รีเฟรช
-                </button>
-                <button
-                  onClick={() => setShowCreateModal(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold px-3 py-2 text-xs transition"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  เพิ่มรายการ
-                </button>
-              </div>
-            </div>
-
-            {/* Search & Filter */}
-            <div className="flex flex-col sm:flex-row gap-2.5">
-              <div className="relative flex-1">
-                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="ค้นหาชื่อ, ข้อความ, แท็ก..."
-                  className="w-full rounded-lg border border-slate-800 bg-[#0d131f] pl-9 pr-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-              <div className="flex gap-1.5">
-                {(["all", "visible", "hidden"] as FilterMode[]).map((mode) => (
-                  <button
-                    key={mode}
-                    onClick={() => setFilterMode(mode)}
-                    className={`px-3 py-2 rounded-lg text-xs border transition ${
-                      filterMode === mode
-                        ? "bg-emerald-500/15 border-emerald-500/60 text-emerald-300"
-                        : "bg-[#0d131f] border-slate-800 text-slate-400 hover:border-slate-700"
-                    }`}
-                  >
-                    {mode === "all"
-                      ? "ทั้งหมด"
-                      : mode === "visible"
-                      ? "แสดงอยู่"
-                      : "ซ่อนอยู่"}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Entries Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-              {filteredEntries.map((entry) => (
-                <div
-                  key={entry.id}
-                  className={`rounded-xl border p-3 space-y-3 bg-[#0d131f] ${
-                    entry.is_visible
-                      ? "border-slate-800"
-                      : "border-amber-500/40 opacity-70"
-                  }`}
-                >
-                  <SafeImage
-                    src={entry.thumb_image_url}
-                    alt={entry.guest_name}
-                    className="w-full aspect-[4/3] object-cover rounded-lg bg-black border border-slate-800/80"
-                  />
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="font-semibold text-sm text-slate-100 truncate">
-                        {entry.guest_name}
-                      </p>
-                      <span
-                        className={`font-mono text-[10px] px-1.5 py-0.5 rounded border ${
-                          entry.is_visible
-                            ? "text-emerald-400 border-emerald-500/30 bg-emerald-500/10"
-                            : "text-amber-300 border-amber-500/30 bg-amber-500/10"
-                        }`}
-                      >
-                        {entry.is_visible ? "แสดง" : "ซ่อน"}
-                      </span>
-                    </div>
-                    {entry.relation_tag && (
-                      <p className="font-mono text-[10px] text-slate-400">
-                        {entry.relation_tag}
-                      </p>
-                    )}
-                    {entry.message && (
-                      <p className="text-xs text-slate-300 line-clamp-2">
-                        {entry.message}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-1.5 pt-1">
-                    <button
-                      disabled={busyId === entry.id}
-                      onClick={() => openEditModal(entry)}
-                      className="flex items-center justify-center gap-1 rounded-lg border border-slate-800 hover:border-slate-600 bg-[#090d16] py-2 text-xs text-slate-200 transition"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                      แก้ไข
-                    </button>
-                    <button
-                      disabled={busyId === entry.id}
-                      onClick={() => void handleToggleVisibility(entry)}
-                      className="flex items-center justify-center gap-1 rounded-lg border border-slate-800 hover:border-slate-600 bg-[#090d16] py-2 text-xs text-slate-200 transition"
-                    >
-                      {entry.is_visible ? (
-                        <>
-                          <EyeOff className="w-3.5 h-3.5 text-amber-400" />
-                          ซ่อน
-                        </>
-                      ) : (
-                        <>
-                          <Eye className="w-3.5 h-3.5 text-emerald-400" />
-                          แสดง
-                        </>
-                      )}
-                    </button>
-                    <button
-                      disabled={busyId === entry.id}
-                      onClick={() => void handleDelete(entry.id)}
-                      className="flex items-center justify-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 py-2 text-xs text-rose-300 transition"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      ลบ
-                    </button>
+          <div className="space-y-5">
+            {/* Floating Dashboard Header + Quick Action Bar */}
+            <div className="rounded-2xl sm:rounded-3xl ring-1 ring-white/[0.08] border-t border-white/15 bg-[#0d1422]/90 backdrop-blur-md p-4 sm:p-5 shadow-[0_14px_38px_rgba(0,0,0,0.75)] space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1.5">
+                  <h1 className="text-base sm:text-lg font-bold text-white">
+                    จัดการสมุดอวยพร
+                  </h1>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                    <span className="rounded-full bg-white/[0.06] px-2.5 py-0.5 text-slate-200">
+                      ทั้งหมด {entries.length}
+                    </span>
+                    <span className="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-emerald-300">
+                      แสดงอยู่ {visibleCount}
+                    </span>
+                    <span className="rounded-full bg-amber-500/15 border border-amber-500/30 px-2.5 py-0.5 text-amber-300">
+                      ซ่อนอยู่ {hiddenCount}
+                    </span>
                   </div>
                 </div>
-              ))}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={() => {
+                      setTagError(null);
+                      setShowTagsModal(true);
+                      void fetchCustomTags();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-white/10 hover:border-amber-400/50 bg-[#090d16] px-3.5 py-2 text-xs text-amber-300 transition"
+                  >
+                    <Tag className="w-3.5 h-3.5" />
+                    แท็กความสัมพันธ์
+                  </button>
+                  <button
+                    onClick={() => void handleExportZip()}
+                    disabled={Boolean(exportProgress) || entries.length === 0}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-white/10 hover:border-cyan-400/50 bg-[#090d16] px-3.5 py-2 text-xs text-cyan-300 transition disabled:opacity-50"
+                  >
+                    {exportProgress ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
+                    {exportProgress ? `กำลังโหลด ${exportProgress}` : "Export ZIP"}
+                  </button>
+                  <button
+                    disabled={loading}
+                    onClick={() => void fetchEntries(0, false)}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-white/10 hover:border-white/25 bg-[#090d16] px-3.5 py-2 text-xs text-slate-200 transition disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+                    รีเฟรช
+                  </button>
+                  <button
+                    onClick={() => setShowCreateModal(true)}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-slate-950 font-bold px-4 py-2 text-xs shadow-md shadow-emerald-500/20 transition"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    เพิ่มรายการ
+                  </button>
+                </div>
+              </div>
+
+              {/* Search & Filter */}
+              <div className="flex flex-col sm:flex-row gap-2.5 pt-1 border-t border-white/[0.06]">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="ค้นหาชื่อ, คำอวยพร, แท็กความสัมพันธ์..."
+                    className="w-full rounded-xl border border-white/10 bg-[#090d16] pl-10 pr-3.5 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {(["all", "visible", "hidden"] as FilterMode[]).map((mode) => (
+                    <button
+                      key={mode}
+                      onClick={() => setFilterMode(mode)}
+                      className={`px-3.5 py-2 rounded-full text-xs font-medium border transition ${
+                        filterMode === mode
+                          ? "bg-emerald-500/15 border-emerald-400/70 text-emerald-300"
+                          : "bg-[#090d16] border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200"
+                      }`}
+                    >
+                      {mode === "all"
+                        ? "ทั้งหมด"
+                        : mode === "visible"
+                        ? "แสดงอยู่"
+                        : "ซ่อนอยู่"}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
+
+            {/* Admin Entries Grid (Home-theme Post Cards + Admin Action Footer) */}
+            {filteredEntries.length === 0 ? (
+              <div className="rounded-2xl border border-white/[0.08] bg-[#0d1422]/70 py-14 text-center text-xs text-slate-400">
+                ไม่พบรายการที่ตรงกับตัวกรอง
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {filteredEntries.map((entry) => {
+                  const mediaCount = getEntryMediaItems(entry).length;
+                  return (
+                    <div
+                      key={entry.id}
+                      className={`rounded-2xl overflow-hidden bg-[#111928] border-t border-white/15 shadow-[0_16px_38px_rgba(0,0,0,0.8)] flex flex-col transition ${
+                        entry.is_visible
+                          ? "ring-1 ring-white/[0.08]"
+                          : "ring-1 ring-amber-400/50 opacity-80"
+                      }`}
+                    >
+                      {/* Mini IG-style Post Header */}
+                      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-[#0c121e] border-b border-white/[0.07]">
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <AnimalAvatar
+                            seed={entry.author_avatar_seed || entry.id}
+                            alt={entry.guest_name}
+                            className="w-8 h-8"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1 min-w-0">
+                              <p className="font-bold text-xs sm:text-sm text-white truncate">
+                                {entry.guest_name}
+                              </p>
+                              {entry.relation_tag && (
+                                <span className="shrink-0 max-w-[95px] truncate font-mono text-[10px] px-1.5 py-0.5 rounded-full bg-white/10 text-emerald-300">
+                                  {entry.relation_tag}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[10px] text-slate-400 leading-tight mt-0.5">
+                              {formatThaiDateTime(entry.created_at)}
+                            </p>
+                          </div>
+                        </div>
+
+                        <span
+                          className={`shrink-0 font-mono text-[10px] px-2 py-0.5 rounded-full border ${
+                            entry.is_visible
+                              ? "text-emerald-300 border-emerald-500/35 bg-emerald-500/15"
+                              : "text-amber-300 border-amber-500/40 bg-amber-500/15"
+                          }`}
+                        >
+                          {entry.is_visible ? "แสดง" : "ซ่อน"}
+                        </span>
+                      </div>
+
+                      {/* Image Area (click to inspect album & reply as Graduate) */}
+                      <button
+                        type="button"
+                        onClick={() => setPreviewEntry(entry)}
+                        title="แตะเพื่อดูอัลบั้มเต็มหรือตอบกลับในแชท"
+                        className="group relative w-full aspect-[4/3] bg-[#05070c] overflow-hidden text-left"
+                      >
+                        <SafeImage
+                          src={entry.thumb_image_url}
+                          alt={entry.guest_name}
+                          loading="lazy"
+                          decoding="async"
+                          className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                        />
+
+                        {mediaCount > 1 && (
+                          <span className="absolute top-2.5 right-2.5 inline-flex items-center gap-1 rounded-full bg-black/60 backdrop-blur-md ring-1 ring-white/20 px-2 py-0.5 font-mono text-[10px] font-medium text-white shadow">
+                            <Layers className="w-3 h-3 text-emerald-300" />
+                            <span>{mediaCount}</span>
+                          </span>
+                        )}
+
+                        <span className="absolute bottom-2 left-2.5 inline-flex items-center gap-1 rounded-full bg-black/55 backdrop-blur-md ring-1 ring-white/15 px-2 py-0.5 font-mono text-[10px] text-white/90">
+                          <Heart className="w-3 h-3 text-rose-400" />
+                          <span>{entry.likes_count}</span>
+                        </span>
+
+                        <span className="absolute bottom-2 right-2.5 p-1.5 rounded-full bg-black/55 backdrop-blur-md ring-1 ring-white/15 text-white/85 opacity-85 group-hover:opacity-100 transition">
+                          <SearchSparkles className="w-3.5 h-3.5" />
+                        </span>
+                      </button>
+
+                      {/* Message Preview + Admin Actions */}
+                      <div className="flex-1 flex flex-col justify-between gap-3 p-3.5 bg-[#0d1422]">
+                        {entry.message ? (
+                          <p className="text-xs text-slate-200 leading-relaxed line-clamp-2 [overflow-wrap:anywhere]">
+                            {formatSmartWrap(entry.message)}
+                          </p>
+                        ) : (
+                          <p className="font-mono text-[11px] text-slate-500">
+                            &gt;_ ไม่มีข้อความอวยพร
+                          </p>
+                        )}
+
+                        <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-white/[0.06]">
+                          <button
+                            disabled={busyId === entry.id}
+                            onClick={() => openEditModal(entry)}
+                            className="flex items-center justify-center gap-1 rounded-xl border border-white/10 hover:border-white/25 bg-[#090d16] py-2 text-xs text-slate-200 transition disabled:opacity-50"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            แก้ไข
+                          </button>
+                          <button
+                            disabled={busyId === entry.id}
+                            onClick={() => void handleToggleVisibility(entry)}
+                            className="flex items-center justify-center gap-1 rounded-xl border border-white/10 hover:border-white/25 bg-[#090d16] py-2 text-xs text-slate-200 transition disabled:opacity-50"
+                          >
+                            {busyId === entry.id && busyAction === "toggle" ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                            ) : entry.is_visible ? (
+                              <>
+                                <EyeOff className="w-3.5 h-3.5 text-amber-400" />
+                                ซ่อน
+                              </>
+                            ) : (
+                              <>
+                                <Eye className="w-3.5 h-3.5 text-emerald-400" />
+                                แสดง
+                              </>
+                            )}
+                          </button>
+                          <button
+                            disabled={busyId === entry.id}
+                            onClick={() => void handleDelete(entry.id)}
+                            className="flex items-center justify-center gap-1 rounded-xl border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 py-2 text-xs text-rose-300 transition disabled:opacity-50"
+                          >
+                            {busyId === entry.id && busyAction === "delete" ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-3.5 h-3.5" />
+                            )}
+                            ลบ
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             {hasMore && (
               <div className="flex justify-center pt-2">
@@ -655,7 +935,7 @@ export default function AdminPage() {
                   type="button"
                   disabled={loadingMore}
                   onClick={() => void fetchEntries(entries.length, true)}
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-800 hover:border-slate-700 bg-[#0d131f] px-4 py-2 text-xs text-slate-200 transition disabled:opacity-50"
+                  className="inline-flex items-center gap-2 rounded-full border border-white/10 hover:border-emerald-400/50 bg-[#0d1422] px-5 py-2 text-xs font-mono text-emerald-300 transition disabled:opacity-50"
                 >
                   {loadingMore && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   โหลดรายการเพิ่มเติม
@@ -670,13 +950,13 @@ export default function AdminPage() {
       {editingEntry && (
         <div
           onClick={() => setEditingEntry(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/88 backdrop-blur-md"
         >
           <form
             key={editingEntry.id}
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleSaveEdit}
-            className="w-full max-w-md rounded-xl border border-slate-800 bg-[#0d131f] p-5 space-y-4"
+            className="w-full max-w-md rounded-2xl sm:rounded-3xl ring-1 ring-white/10 border-t border-white/20 bg-[#0d1422] p-5 sm:p-6 space-y-4 shadow-[0_24px_70px_rgba(0,0,0,0.92)] animate-slide-up"
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-emerald-400">
@@ -685,14 +965,14 @@ export default function AdminPage() {
               <button
                 type="button"
                 onClick={() => setEditingEntry(null)}
-                className="text-slate-400 hover:text-white"
+                className="p-1 rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
+              <label className="block text-xs font-semibold text-slate-200 mb-1.5">
                 ชื่อผู้ส่ง
               </label>
               <LimitedInput
@@ -701,12 +981,12 @@ export default function AdminPage() {
                 maxLength={MAX_GUEST_NAME_LENGTH}
                 defaultValue={editName}
                 onValueChange={setEditName}
-                className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+                className="w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
+              <label className="block text-xs font-semibold text-slate-200 mb-1.5">
                 ความสัมพันธ์
               </label>
               <LimitedInput
@@ -714,12 +994,12 @@ export default function AdminPage() {
                 maxLength={MAX_RELATION_TAG_LENGTH}
                 defaultValue={editTag}
                 onValueChange={setEditTag}
-                className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+                className="w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
+              <label className="block text-xs font-semibold text-slate-200 mb-1.5">
                 คำอวยพร ({editMessage.length}/{MAX_MESSAGE_LENGTH})
               </label>
               <LimitedTextarea
@@ -727,7 +1007,7 @@ export default function AdminPage() {
                 maxLength={MAX_MESSAGE_LENGTH}
                 defaultValue={editMessage}
                 onValueChange={setEditMessage}
-                className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500 resize-none"
+                className="w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition resize-none"
               />
             </div>
 
@@ -749,14 +1029,14 @@ export default function AdminPage() {
               <button
                 type="button"
                 onClick={() => setEditingEntry(null)}
-                className="flex-1 rounded-lg border border-slate-800 py-2 text-xs text-slate-300 hover:bg-slate-800/60"
+                className="flex-1 rounded-xl border border-white/10 py-2.5 text-xs text-slate-300 hover:bg-white/[0.05] transition"
               >
                 ยกเลิก
               </button>
               <button
                 type="submit"
                 disabled={savingEdit}
-                className="flex-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold py-2 text-xs flex items-center justify-center gap-1.5"
+                className="flex-1 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-slate-950 font-bold py-2.5 text-xs flex items-center justify-center gap-1.5 transition"
               >
                 {savingEdit && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 บันทึก
@@ -770,12 +1050,12 @@ export default function AdminPage() {
       {showCreateModal && (
         <div
           onClick={() => setShowCreateModal(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/88 backdrop-blur-md"
         >
           <form
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleCreateEntry}
-            className="w-full max-w-md rounded-xl border border-slate-800 bg-[#0d131f] p-5 space-y-4"
+            className="w-full max-w-md rounded-2xl sm:rounded-3xl ring-1 ring-white/10 border-t border-white/20 bg-[#0d1422] p-5 sm:p-6 space-y-4 shadow-[0_24px_70px_rgba(0,0,0,0.92)] animate-slide-up"
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-emerald-400">
@@ -784,26 +1064,26 @@ export default function AdminPage() {
               <button
                 type="button"
                 onClick={() => setShowCreateModal(false)}
-                className="text-slate-400 hover:text-white"
+                className="p-1 rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
+              <label className="block text-xs font-semibold text-slate-200 mb-1.5">
                 รูปภาพ (ไม่บังคับ — ใช้ภาพเริ่มต้นหากไม่เลือก)
               </label>
               <input
                 type="file"
                 accept="image/*"
                 onChange={(e) => setCreateFile(e.target.files?.[0] || null)}
-                className="w-full text-xs text-slate-300 file:mr-3 file:rounded-md file:border-0 file:bg-slate-800 file:px-3 file:py-1.5 file:text-xs file:text-slate-200 hover:file:bg-slate-700"
+                className="w-full text-xs text-slate-300 file:mr-3 file:rounded-full file:border file:border-white/10 file:bg-[#090d16] file:px-3.5 file:py-1.5 file:text-xs file:text-slate-200 hover:file:border-emerald-400/50"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
+              <label className="block text-xs font-semibold text-slate-200 mb-1.5">
                 ชื่อผู้ส่ง *
               </label>
               <LimitedInput
@@ -812,29 +1092,24 @@ export default function AdminPage() {
                 maxLength={MAX_GUEST_NAME_LENGTH}
                 defaultValue={createName}
                 onValueChange={setCreateName}
-                className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+                className="w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
+              <label className="block text-xs font-semibold text-slate-200 mb-1.5">
                 ความสัมพันธ์
               </label>
-              <select
+              <RelationDropdown
+                options={mergedCreateTags}
                 value={createTag}
-                onChange={(e) => setCreateTag(e.target.value)}
-                className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
-              >
-                {RELATION_TAGS.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
+                onChange={setCreateTag}
+                disabled={creating}
+              />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
+              <label className="block text-xs font-semibold text-slate-200 mb-1.5">
                 คำอวยพร ({createMessage.length}/{MAX_MESSAGE_LENGTH})
               </label>
               <LimitedTextarea
@@ -842,7 +1117,7 @@ export default function AdminPage() {
                 maxLength={MAX_MESSAGE_LENGTH}
                 defaultValue={createMessage}
                 onValueChange={setCreateMessage}
-                className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500 resize-none"
+                className="w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition resize-none"
               />
             </div>
 
@@ -854,14 +1129,14 @@ export default function AdminPage() {
               <button
                 type="button"
                 onClick={() => setShowCreateModal(false)}
-                className="flex-1 rounded-lg border border-slate-800 py-2 text-xs text-slate-300 hover:bg-slate-800/60"
+                className="flex-1 rounded-xl border border-white/10 py-2.5 text-xs text-slate-300 hover:bg-white/[0.05] transition"
               >
                 ยกเลิก
               </button>
               <button
                 type="submit"
                 disabled={creating}
-                className="flex-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold py-2 text-xs flex items-center justify-center gap-1.5"
+                className="flex-1 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-slate-950 font-bold py-2.5 text-xs flex items-center justify-center gap-1.5 transition"
               >
                 {creating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 สร้างรายการ
@@ -869,6 +1144,139 @@ export default function AdminPage() {
             </div>
           </form>
         </div>
+      )}
+
+      {/* Relation Tags Manager Modal */}
+      {showTagsModal && (
+        <div
+          onClick={() => setShowTagsModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/88 backdrop-blur-md"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md max-h-[85dvh] rounded-2xl sm:rounded-3xl ring-1 ring-white/10 border-t border-white/20 bg-[#0d1422] p-5 sm:p-6 flex flex-col gap-4 overflow-hidden shadow-[0_24px_70px_rgba(0,0,0,0.92)] animate-slide-up"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-amber-300 inline-flex items-center gap-1.5">
+                <Tag className="w-4 h-4" />
+                จัดการแท็กความสัมพันธ์
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowTagsModal(false)}
+                className="p-1 rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAddCustomTag} className="flex gap-2">
+              <input
+                type="text"
+                maxLength={MAX_RELATION_TAG_LENGTH}
+                value={newTagLabel}
+                onChange={(e) => setNewTagLabel(e.target.value)}
+                placeholder="เพิ่มคำใหม่ (เช่น Senior-CSTU)"
+                className="flex-1 min-w-0 rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition"
+              />
+              <button
+                type="submit"
+                disabled={tagBusy || !newTagLabel.trim()}
+                className="shrink-0 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 disabled:opacity-50 text-slate-950 font-bold px-3.5 py-2 text-xs inline-flex items-center gap-1 transition"
+              >
+                {tagBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Plus className="w-3.5 h-3.5" />
+                )}
+                เพิ่ม
+              </button>
+            </form>
+
+            {tagError && <p className="text-xs text-rose-400">{tagError}</p>}
+
+            <div className="flex-1 overflow-y-auto space-y-4 pr-1">
+              <div className="space-y-2">
+                <p className="text-[11px] font-medium text-slate-400">
+                  คำที่เพิ่มจาก Admin ({customTags.length})
+                </p>
+                {customTags.length === 0 ? (
+                  <p className="text-xs text-slate-500 font-mono py-2">
+                    ยังไม่มีแท็กเพิ่มเติม
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {customTags.map((tag) => (
+                      <div
+                        key={tag.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#090d16] px-3.5 py-2"
+                      >
+                        <span
+                          className={`font-mono text-xs truncate ${
+                            tag.is_active
+                              ? "text-slate-100"
+                              : "text-slate-500 line-through"
+                          }`}
+                        >
+                          {tag.label}
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={tagBusy}
+                            onClick={() => void handleToggleCustomTag(tag)}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition ${
+                              tag.is_active
+                                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                                : "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                            }`}
+                          >
+                            {tag.is_active ? "เปิด" : "ปิด"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={tagBusy}
+                            onClick={() => void handleDeleteCustomTag(tag.id)}
+                            aria-label="ลบแท็ก"
+                            className="p-1.5 rounded-full text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-white/[0.08]">
+                <p className="text-[11px] font-medium text-slate-400">
+                  คำพื้นฐานที่ตั้งไว้บนเว็บ (Fix)
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {RELATION_TAGS.map((t) => (
+                    <span
+                      key={t}
+                      className="font-mono text-[10px] px-2.5 py-1 rounded-full border border-white/10 bg-[#090d16] text-slate-400"
+                    >
+                      {t}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {previewEntry && (
+        <PhotoModal
+          key={previewEntry.id}
+          entry={previewEntry}
+          liked={likedIds.has(previewEntry.id)}
+          onToggleLike={(id) => void handleToggleLike(id)}
+          onClose={() => setPreviewEntry(null)}
+        />
       )}
     </div>
   );
