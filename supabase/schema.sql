@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS guestbook_entries (
     original_image_url TEXT,
     thumb_storage_key TEXT NOT NULL,
     original_storage_key TEXT,
+    media_items JSONB NOT NULL DEFAULT '[]'::jsonb,
     likes_count INT NOT NULL DEFAULT 0,
     is_visible BOOLEAN NOT NULL DEFAULT TRUE,
     client_fingerprint VARCHAR(100),
@@ -87,3 +88,24 @@ USING (
 );
 
 ALTER PUBLICATION supabase_realtime ADD TABLE guestbook_replies;
+
+-- Add media_items column safely if upgrading an existing database
+ALTER TABLE guestbook_entries
+ADD COLUMN IF NOT EXISTS media_items JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+-- Custom relation tags managed from /admin (supplementing fixed RELATION_TAGS)
+CREATE TABLE IF NOT EXISTS guestbook_relation_tags (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    label VARCHAR(30) NOT NULL UNIQUE CHECK (char_length(trim(label)) > 0 AND char_length(label) <= 30),
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE guestbook_relation_tags ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Public can view active relation tags" ON guestbook_relation_tags;
+CREATE POLICY "Public can view active relation tags"
+ON guestbook_relation_tags
+FOR SELECT
+TO anon, authenticated
+USING (is_active = TRUE);

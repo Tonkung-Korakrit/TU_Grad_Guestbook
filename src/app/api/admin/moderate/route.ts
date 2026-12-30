@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { deleteR2Object } from "@/lib/r2";
 import { isAdminRequestAuthorized } from "@/lib/adminAuth";
+import { resolveEntryAuthorAvatarSeed } from "@/lib/avatarSeed";
 import {
   MAX_GUEST_NAME_LENGTH,
   MAX_MESSAGE_LENGTH,
@@ -32,7 +33,15 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    const rows = data ?? [];
+    const rows = (data ?? []).map((row) => ({
+      ...row,
+      author_avatar_seed: resolveEntryAuthorAvatarSeed(
+        String(row.id),
+        typeof row.client_fingerprint === "string"
+          ? row.client_fingerprint
+          : null
+      ),
+    }));
     return NextResponse.json({
       entries: rows,
       count: typeof count === "number" ? count : undefined,
@@ -225,7 +234,7 @@ export async function DELETE(req: NextRequest) {
     const supabase = getSupabaseAdmin();
     const { data: entry, error: fetchError } = await supabase
       .from("guestbook_entries")
-      .select("thumb_storage_key, original_storage_key")
+      .select("thumb_storage_key, original_storage_key, media_items")
       .eq("id", id)
       .single();
 
@@ -242,17 +251,26 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: deleteError.message }, { status: 500 });
     }
 
-    const isRemoteKey = (key?: string | null) =>
-      Boolean(key && key !== "local-fallback");
+    const keysToDelete = new Set<string>();
+    const addKey = (key?: string | null) => {
+      if (key && key !== "local-fallback") keysToDelete.add(key);
+    };
 
-    await Promise.allSettled([
-      isRemoteKey(entry?.thumb_storage_key)
-        ? deleteR2Object(entry.thumb_storage_key)
-        : Promise.resolve(),
-      isRemoteKey(entry?.original_storage_key)
-        ? deleteR2Object(entry.original_storage_key)
-        : Promise.resolve(),
-    ]);
+    addKey(entry?.thumb_storage_key);
+    addKey(entry?.original_storage_key);
+    if (Array.isArray(entry?.media_items)) {
+      for (const item of entry.media_items as {
+        thumb_storage_key?: string | null;
+        original_storage_key?: string | null;
+      }[]) {
+        addKey(item.thumb_storage_key);
+        addKey(item.original_storage_key);
+      }
+    }
+
+    await Promise.allSettled(
+      Array.from(keysToDelete).map((key) => deleteR2Object(key))
+    );
 
     return NextResponse.json({ success: true });
   } catch (err) {

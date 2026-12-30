@@ -17,7 +17,7 @@ import {
 const RECENT_POSTS = new Map<string, number>();
 const RATE_LIMIT_WINDOW_MS = 8_000;
 const ENTRY_SELECT_COLUMNS =
-  "id, guest_name, relation_tag, message, thumb_image_url, original_image_url, thumb_storage_key, original_storage_key, likes_count, is_visible, client_fingerprint, created_at";
+  "id, guest_name, relation_tag, message, thumb_image_url, original_image_url, thumb_storage_key, original_storage_key, media_items, likes_count, is_visible, client_fingerprint, created_at";
 
 function toPublicEntry(row: Record<string, unknown>) {
   const { client_fingerprint, id, ...rest } = row;
@@ -132,6 +132,7 @@ export async function POST(req: NextRequest) {
       relation_tag?: string | null;
       message?: string | null;
       thumb_storage_key?: string;
+      thumb_storage_keys?: string[];
       client_fingerprint?: string | null;
     };
 
@@ -183,14 +184,22 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: profanityError }, { status: 400 });
     }
 
-    const thumbKey = body.thumb_storage_key?.trim() || "";
-    if (
-      !thumbKey ||
-      !thumbKey.startsWith("thumbs/") ||
-      thumbKey.includes("..")
-    ) {
+    const rawKeys = (
+      Array.isArray(body.thumb_storage_keys) &&
+      body.thumb_storage_keys.length > 0
+        ? body.thumb_storage_keys
+        : body.thumb_storage_key
+        ? [body.thumb_storage_key]
+        : []
+    ).slice(0, 5);
+
+    const validKeys = rawKeys
+      .map((k) => (typeof k === "string" ? k.trim() : ""))
+      .filter((k) => k && k.startsWith("thumbs/") && !k.includes(".."));
+
+    if (validKeys.length === 0 || validKeys.length !== rawKeys.length) {
       return NextResponse.json(
-        { error: "Invalid thumb_storage_key." },
+        { error: "Invalid thumb_storage_key(s)." },
         { status: 400 }
       );
     }
@@ -202,7 +211,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const thumbUrl = getR2PublicUrl(thumbKey);
+    const mediaItems = validKeys.map((key) => ({
+      thumb_image_url: getR2PublicUrl(key),
+      original_image_url: null,
+      thumb_storage_key: key,
+      original_storage_key: null,
+    }));
+
+    const cover = mediaItems[0];
     const supabase = getSupabaseAdmin();
 
     const { data, error } = await supabase
@@ -211,8 +227,9 @@ export async function POST(req: NextRequest) {
         guest_name: guestName,
         relation_tag: relationTag,
         message,
-        thumb_image_url: thumbUrl,
-        thumb_storage_key: thumbKey,
+        thumb_image_url: cover.thumb_image_url,
+        thumb_storage_key: cover.thumb_storage_key,
+        media_items: mediaItems,
         client_fingerprint: fp,
         is_visible: true,
       })

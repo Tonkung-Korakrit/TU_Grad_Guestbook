@@ -1,3 +1,10 @@
+export interface GuestbookMediaItem {
+  thumb_image_url: string;
+  original_image_url: string | null;
+  thumb_storage_key: string;
+  original_storage_key: string | null;
+}
+
 export interface GuestbookEntry {
   id: string;
   guest_name: string;
@@ -7,6 +14,7 @@ export interface GuestbookEntry {
   original_image_url: string | null;
   thumb_storage_key: string;
   original_storage_key: string | null;
+  media_items?: GuestbookMediaItem[];
   likes_count: number;
   is_visible: boolean;
   client_fingerprint?: string | null;
@@ -45,14 +53,22 @@ export interface GuestbookReplyItem {
 }
 
 export const RELATION_TAGS = [
+  "Dear-Friend", // ("เพื่อนรัก" แบบจริงใจ)
   "Friend-CSTU",
   "Sis-CSTU",
   "Bro-CSTU",
-  "My-Friend",
-  "Ivy-chan",
+  "Friend-Outside",
   "Family",
   "Professor",
   "Other",
+  // "Ivy-chan",
 ] as const;
 
 export type RelationTag = (typeof RELATION_TAGS)[number];
+
+export interface CustomRelationTag {
+  id: string;
+  label: string;
+  is_active: boolean;
+  created_at: string;
+}

@@ -2,10 +2,18 @@ const DB_NAME = "grad_guestbook_offline_db";
 const DB_VERSION = 1;
 const STORE_NAME = "pending_uploads";
 
+export interface OfflineExtraPhoto {
+  thumbBlob: Blob;
+  thumbType: string;
+  originalBlob: Blob;
+  originalType: string;
+}
+
 export interface PendingUploadRecord {
   id: string;
   stage: "full" | "original_only" | "like" | "reply";
   entryId?: string;
+  imageIndex?: number;
   uploadToken?: string;
   likeAction?: "increment" | "decrement";
   senderName?: string;
@@ -16,6 +24,7 @@ export interface PendingUploadRecord {
   thumbType?: string;
   originalBlob?: Blob;
   originalType?: string;
+  extraPhotos?: OfflineExtraPhoto[];
   clientFingerprint: string;
   createdAt: number;
 }

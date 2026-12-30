@@ -9,6 +9,7 @@ import { validateGuestbookContent } from "./profanityFilter";
 import {
   enqueuePendingUpload,
   getPendingUploads,
+  OfflineExtraPhoto,
   PendingUploadRecord,
   removePendingUpload,
 } from "./offlineQueue";
@@ -74,7 +75,8 @@ export async function runStage2OriginalUpload(
     "onStage2Progress" | "onStage2Complete" | "onStatusText"
   >,
   skipQueueOnFail = false,
-  uploadToken?: string
+  uploadToken?: string,
+  imageIndex = 0
 ): Promise<string | null> {
   try {
     callbacks?.onStatusText?.("กำลังสำรองไฟล์ความชัดสูง...");
@@ -102,25 +104,43 @@ export async function runStage2OriginalUpload(
           entryId,
           originalStorageKey: storageKey,
           uploadToken,
+          imageIndex,
         }),
       },
       { maxRetries: 3, timeoutMs: 15_000 }
     );
 
     if (!completeRes.ok) {
-      throw new Error("Failed to link HD image");
+      const errData = await completeRes.json().catch(() => ({}));
+      const msg = errData.error || "Failed to link HD image";
+      if (
+        completeRes.status === 400 ||
+        completeRes.status === 401 ||
+        completeRes.status === 404
+      ) {
+        throw new NonRetryableUploadError(msg);
+      }
+      throw new Error(msg);
     }
 
     const { originalImageUrl } = await completeRes.json();
     callbacks?.onStage2Complete?.(originalImageUrl);
     return originalImageUrl;
   } catch (err) {
+    if (err instanceof NonRetryableUploadError) {
+      console.warn("[uploadPipeline] Stage 2 permanent error:", err.message);
+      if (skipQueueOnFail) {
+        throw err;
+      }
+      return null;
+    }
     console.warn("[uploadPipeline] Stage 2 deferred to offline queue:", err);
     if (!skipQueueOnFail) {
       await enqueuePendingUpload({
-        id: `orig-${entryId}`,
+        id: `orig-${entryId}-${imageIndex}`,
         stage: "original_only",
         entryId,
+        imageIndex,
         uploadToken,
         guestName: "",
         relationTag: null,
@@ -135,6 +155,49 @@ export async function runStage2OriginalUpload(
   }
 }
 
+async function runStage2AlbumOriginals(
+  entryId: string,
+  items: { originalBlob: Blob; originalType: string }[],
+  uploadToken: string,
+  callbacks?: Pick<
+    StageProgressCallbacks,
+    "onStage2Progress" | "onStage2Complete" | "onStatusText"
+  >
+): Promise<void> {
+  let coverOriginalUrl: string | null = null;
+  let successCount = 0;
+  const total = items.length;
+
+  for (let i = 0; i < total; i++) {
+    const item = items[i];
+    const url = await runStage2OriginalUpload(
+      entryId,
+      item.originalBlob,
+      item.originalType,
+      {
+        onStage2Progress: (pct) => {
+          const overall = Math.min(
+            100,
+            Math.round(((i + pct / 100) / total) * 100)
+          );
+          callbacks?.onStage2Progress?.(overall);
+        },
+      },
+      false,
+      uploadToken,
+      i
+    );
+    if (url) {
+      successCount++;
+      if (i === 0) coverOriginalUrl = url;
+    }
+  }
+
+  if (successCount === total && coverOriginalUrl) {
+    callbacks?.onStage2Complete?.(coverOriginalUrl);
+  }
+}
+
 export async function executeTwoStageUpload(
   input: {
     guestName: string;
@@ -144,6 +207,7 @@ export async function executeTwoStageUpload(
     thumbType: string;
     originalBlob: Blob;
     originalType: string;
+    extraPhotos?: OfflineExtraPhoto[];
     clientFingerprint: string;
   },
   callbacks?: StageProgressCallbacks,
@@ -185,32 +249,66 @@ export async function executeTwoStageUpload(
     return { entry: null, queuedOffline: true };
   }
 
-  try {
-    // Stage 1: Upload fast thumbnail (~200-300 KB) & insert into Supabase
-    callbacks?.onStatusText?.("กำลังขอสิทธิ์อัปโหลด...");
-    const thumbPresign = await requestPresignedUrl({
-      stage: "thumb",
-      contentType: input.thumbType || "image/webp",
-      fileSize: input.thumbBlob.size,
-      guestName: safeGuestName,
-      relationTag: safeRelationTag,
-      message: safeMessage,
-    });
+  const allMedia = [
+    {
+      thumbBlob: input.thumbBlob,
+      thumbType: input.thumbType,
+      originalBlob: input.originalBlob,
+      originalType: input.originalType,
+    },
+    ...(input.extraPhotos || []),
+  ].slice(0, 5);
 
-    callbacks?.onStatusText?.("กำลังอัปโหลดภาพ...");
-    await uploadWithProgress(
-      thumbPresign.presignedUrl,
-      input.thumbBlob,
-      input.thumbType || "image/webp",
-      callbacks?.onStage1Progress,
-      {
-        maxRetries: 3,
-        baseDelayMs: 1000,
-        timeoutMs: 30_000,
-        onRetry: (attempt) =>
-          callbacks?.onStatusText?.(`สัญญาณไม่เสถียร กำลังลองใหม่ (${attempt}/3)...`),
+  try {
+    // Stage 1: Upload all thumbnails in the album & insert 1 entry into Supabase
+    const thumbKeys: string[] = [];
+    const total = allMedia.length;
+
+    for (let i = 0; i < total; i++) {
+      const media = allMedia[i];
+      callbacks?.onStatusText?.(
+        total > 1
+          ? `กำลังอัปโหลดภาพ (${i + 1}/${total})...`
+          : "กำลังขอสิทธิ์อัปโหลด..."
+      );
+
+      const thumbPresign = await requestPresignedUrl({
+        stage: "thumb",
+        contentType: media.thumbType || "image/webp",
+        fileSize: media.thumbBlob.size,
+        guestName: i === 0 ? safeGuestName : undefined,
+        relationTag: i === 0 ? safeRelationTag : undefined,
+        message: i === 0 ? safeMessage : undefined,
+      });
+
+      if (total === 1) {
+        callbacks?.onStatusText?.("กำลังอัปโหลดภาพ...");
       }
-    );
+
+      await uploadWithProgress(
+        thumbPresign.presignedUrl,
+        media.thumbBlob,
+        media.thumbType || "image/webp",
+        (pct) => {
+          const overall = Math.min(
+            98,
+            Math.round(((i + pct / 100) / total) * 100)
+          );
+          callbacks?.onStage1Progress?.(overall);
+        },
+        {
+          maxRetries: 3,
+          baseDelayMs: 1000,
+          timeoutMs: 30_000,
+          onRetry: (attempt) =>
+            callbacks?.onStatusText?.(
+              `สัญญาณไม่เสถียร กำลังลองใหม่ (${attempt}/3)...`
+            ),
+        }
+      );
+
+      thumbKeys.push(thumbPresign.storageKey);
+    }
 
     callbacks?.onStatusText?.("กำลังเผยแพร่ขึ้นบอร์ด...");
     const createRes = await retryFetch(
@@ -222,7 +320,7 @@ export async function executeTwoStageUpload(
           guest_name: safeGuestName,
           relation_tag: safeRelationTag,
           message: safeMessage,
-          thumb_storage_key: thumbPresign.storageKey,
+          thumb_storage_keys: thumbKeys,
           client_fingerprint: input.clientFingerprint,
         }),
       },
@@ -242,17 +340,19 @@ export async function executeTwoStageUpload(
       entry: GuestbookEntry;
       uploadToken: string;
     };
+    callbacks?.onStage1Progress?.(100);
     setMyLatestEntryId(entry.id);
     callbacks?.onStage1Complete?.(entry);
 
-    // Stage 2: Fire-and-forget / background HD upload (non-blocking for user celebration)
-    void runStage2OriginalUpload(
+    // Stage 2: Fire-and-forget / background HD upload for every photo in the album
+    void runStage2AlbumOriginals(
       entry.id,
-      input.originalBlob,
-      input.originalType,
-      callbacks,
-      false,
-      uploadToken
+      allMedia.map((m) => ({
+        originalBlob: m.originalBlob,
+        originalType: m.originalType,
+      })),
+      uploadToken,
+      callbacks
     );
 
     return { entry, queuedOffline: false };
@@ -287,7 +387,6 @@ export async function flushOfflineQueue(): Promise<{
   let lastReplySyncAt = 0;
 
   for (const item of items) {
-    // Respect server 8s rate-limit window between consecutive 'full' entry creations
     if (item.stage === "full") {
       const waitSec = getRemainingCooldownSeconds();
       if (waitSec > 0) {
@@ -297,7 +396,6 @@ export async function flushOfflineQueue(): Promise<{
       }
     }
 
-    // Respect server 5s rate-limit window between consecutive queued replies
     if (item.stage === "reply" && lastReplySyncAt > 0) {
       const elapsed = Date.now() - lastReplySyncAt;
       if (elapsed < 5_300) {
@@ -378,15 +476,24 @@ async function processQueuedItem(item: PendingUploadRecord): Promise<boolean> {
       item.entryId &&
       item.originalBlob
     ) {
-      const url = await runStage2OriginalUpload(
-        item.entryId,
-        item.originalBlob,
-        item.originalType || "image/jpeg",
-        undefined,
-        true,
-        item.uploadToken
-      );
-      return Boolean(url);
+      try {
+        const url = await runStage2OriginalUpload(
+          item.entryId,
+          item.originalBlob,
+          item.originalType || "image/jpeg",
+          undefined,
+          true,
+          item.uploadToken,
+          item.imageIndex ?? 0
+        );
+        return Boolean(url);
+      } catch (err) {
+        // Drop permanent 4xx errors so unrecoverable items don't stay stuck in offline queue
+        if (err instanceof NonRetryableUploadError) {
+          return true;
+        }
+        return false;
+      }
     }
 
     if (item.stage === "full" && item.thumbBlob && item.originalBlob) {
@@ -397,7 +504,6 @@ async function processQueuedItem(item: PendingUploadRecord): Promise<boolean> {
           message: item.message,
         })
       ) {
-        // Drop invalid profanity-blocked queued items instead of retrying forever
         return true;
       }
 
@@ -410,6 +516,7 @@ async function processQueuedItem(item: PendingUploadRecord): Promise<boolean> {
           thumbType: item.thumbType || "image/webp",
           originalBlob: item.originalBlob,
           originalType: item.originalType || "image/jpeg",
+          extraPhotos: item.extraPhotos,
           clientFingerprint: item.clientFingerprint,
         },
         undefined,
