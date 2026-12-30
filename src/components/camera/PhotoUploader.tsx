@@ -161,13 +161,20 @@ export function PhotoUploader() {
         );
       } catch (err) {
         console.error("[PhotoUploader] compression error:", err);
+        const detail =
+          err instanceof Error && err.message
+            ? err.message
+            : "ไม่สามารถประมวลผลรูปนี้ได้";
+        const friendlyMsg = detail.includes("HEIC")
+          ? detail
+          : `ไม่สามารถประมวลผลรูปนี้ได้ (${detail.slice(0, 48)})`;
         setPhotos((prev) =>
           prev.map((p) =>
             p.id === item.id
               ? {
                   ...p,
                   compressing: false,
-                  error: "ไม่สามารถประมวลผลรูปนี้ได้",
+                  error: friendlyMsg,
                 }
               : p
           )

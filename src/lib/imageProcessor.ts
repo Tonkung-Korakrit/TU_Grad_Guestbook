@@ -174,16 +174,50 @@ async function renderResizedFile(
 export async function processDualImage(
   file: File
 ): Promise<DualProcessedImages> {
-  const drawable = await loadDrawableImage(file);
+  const isHeic =
+    /heic|heif/i.test(file.type) || /\.(heic|heif)$/i.test(file.name);
+  const isStandardWebImage = /^image\/(jpeg|jpg|png|webp)$/i.test(file.type);
+
+  let drawable: DrawableImageSource;
+  try {
+    drawable = await loadDrawableImage(file);
+  } catch (decodeErr) {
+    if (isHeic) {
+      throw new Error(
+        "ไฟล์ .HEIC ไม่รองรับบนเบราว์เซอร์นี้ กรุณาเลือกภาพ JPEG/PNG หรือถ่ายใหม่ด้วยกล้องเว็บ"
+      );
+    }
+    if (isStandardWebImage && file.size > 0 && file.size <= 1.2 * 1024 * 1024) {
+      return {
+        thumbnail: file,
+        original: file,
+        rawSize: file.size,
+        thumbSize: file.size,
+        originalSize: file.size,
+      };
+    }
+    throw decodeErr;
+  }
 
   try {
-    let thumbnail = await renderResizedFile(
-      drawable,
-      `thumb-${file.name}`,
-      1000,
-      "image/webp",
-      0.8
-    );
+    let thumbnail: File;
+    try {
+      thumbnail = await renderResizedFile(
+        drawable,
+        `thumb-${file.name}`,
+        1000,
+        "image/webp",
+        0.8
+      );
+    } catch {
+      thumbnail = await renderResizedFile(
+        drawable,
+        `thumb-${file.name}`,
+        800,
+        "image/jpeg",
+        0.72
+      );
+    }
 
     if (thumbnail.size > 400 * 1024) {
       try {
@@ -216,13 +250,20 @@ export async function processDualImage(
         0.92
       );
     } catch {
-      original = await renderResizedFile(
-        drawable,
-        `hd-${file.name}`,
-        2048,
-        "image/jpeg",
-        0.85
-      );
+      try {
+        original = await renderResizedFile(
+          drawable,
+          `hd-${file.name}`,
+          2048,
+          "image/jpeg",
+          0.85
+        );
+      } catch {
+        original =
+          isStandardWebImage && file.size <= 10 * 1024 * 1024
+            ? file
+            : thumbnail;
+      }
     }
 
     if (original.size > 2.5 * 1024 * 1024) {
@@ -235,13 +276,17 @@ export async function processDualImage(
           fileType: hdMime,
         });
       } catch {
-        original = await renderResizedFile(
-          drawable,
-          `hd-${file.name}`,
-          2400,
-          "image/jpeg",
-          0.8
-        );
+        try {
+          original = await renderResizedFile(
+            drawable,
+            `hd-${file.name}`,
+            2400,
+            "image/jpeg",
+            0.8
+          );
+        } catch {
+          original = thumbnail;
+        }
       }
     }
 
