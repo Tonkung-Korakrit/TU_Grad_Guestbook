@@ -34,6 +34,7 @@
 | ไฟล์ | Method | หน้าที่หลัก |
 | :--- | :--- | :--- |
 | `src/app/api/entries/route.ts` | `GET`, `POST` | `GET` ดึงรายการที่ `is_visible = true` แบบแบ่งหน้า (`offset`, `limit` สูงสุด 24, `count: "exact"`) หรือ `?id=`; `POST` ตรวจ profanity/rate-limit, insert ผ่าน `service_role`, และออก `uploadToken` |
+| `src/app/api/entries/[id]/replies/route.ts` | `GET`, `POST`, `DELETE` | ระบบแชทคอมเมนต์ต่อรูป (`guestbook_replies`): แยกบทบาท `graduate`/`author`/`guest` ฝั่ง Server, กรองคำหยาบ, Rate limit 5s, และไม่ส่ง `client_fingerprint` ดิบ |
 | `src/app/api/presign/route.ts` | `POST` | สร้าง R2 Presigned `PUT` URL (หมดอายุ 300 วิ) สำหรับ `stage: "thumb"` (max 1.5 MB) และ `stage: "original"` (max 12 MB); ตรวจคำหยาบด้วย `validateGuestbookContent` เมื่อ `stage === "thumb"` และมี `guestName` |
 | `src/app/api/entries/complete-original/route.ts` | `POST` | ตรวจ `uploadToken` แล้วรับ `{ entryId, originalStorageKey }` (ต้องขึ้นต้นด้วย `originals/`) เพื่ออัปเดต `original_image_url` และ `original_storage_key` ลง Supabase ผ่าน `getSupabaseAdmin()` |
 | `src/app/api/download/route.ts` | `GET` | Proxy ดาวน์โหลดรูปจาก `R2_PUBLIC_URL` โดยใส่ header `Content-Disposition: attachment` เพื่อเลี่ยงปัญหา CORS บนมือถือ/เบราว์เซอร์ |
@@ -50,7 +51,8 @@
   - รองรับ Deep link `/?photo=<id>`
   - Subscribe Supabase Realtime (`postgres_changes` `INSERT` และ `UPDATE` บน `guestbook_entries`)
   - แสดง Hero Card ขนาดใหญ่ (แชร์ / ถูกใจ / ดาวน์โหลด), แถบ Collage Strip ด้านล่างแบบ Infinite Auto-Scroll, ปุ่มกล้องไป `/upload`, และ Modal "ทั้งหมด" (`showAllGrid`)
-- `src/components/gallery/PhotoModal.tsx` — Modal ดูรูปขนาดใหญ่สไตล์ IG Post พร้อม `ZoomableImageViewport`, เวลาภาษาไทย, ปุ่มแชร์/ถูกใจ/ดาวน์โหลด HD
+- `src/components/gallery/PhotoModal.tsx` — Modal ดูรูปขนาดใหญ่สไตล์ IG Post พร้อม `ZoomableImageViewport`, แถวปุ่มมินิมอล, และเปิด/ปิด `FloatingGlassChat`
+- `src/components/gallery/FloatingGlassChat.tsx` — แชทลอยโปร่งแสงบนรูปภาพ (Glass Bubbles แยกซ้าย–ขวา, แยกบทบาท บัณฑิต/เจ้าของรูป/แขก, Real-time ผ่าน `guestbook_replies`)
 - `src/components/gallery/LiveUploadToast.tsx` — Toast แจ้งเตือนมุมล่างเมื่อมีคนอื่นอัปโหลดรูปใหม่เข้ามาแบบ Realtime
 - `src/components/gallery/PhotoCard.tsx` — Card UI (ปัจจุบันไม่ได้ถูก import ใช้งานใน `PhotoGrid.tsx`)
 
@@ -62,6 +64,7 @@
 - `src/components/ui/TerminalBanner.tsx` — Header ด้านบนพร้อม Typing Animation และลิงก์ไป `/admin`
 - `src/components/ui/NetworkStatusBanner.tsx` — ตรวจจับ Offline / เน็ตช้า (`2g`, `3g`, `slow-2g`) และนับคิวใน IndexedDB เพื่อ Sync อัตโนมัติเมื่อกลับมาออนไลน์
 - `src/components/ui/SafeImage.tsx` — `<img>` wrapper ที่สลับไปใช้ `FALLBACK_IMAGE_SRC` (`/images/fallback-photo.jpg`) เมื่อโหลดรูปไม่สำเร็จ
+- `src/components/ui/AnimalAvatar.tsx` — Avatar SVG รูปสัตว์น่ารัก 12 แบบ สุ่มแบบคงที่จาก `seed` (`entry.id`) ใช้ใน Header การ์ดและ Modal
 - `src/components/ui/LimitedFields.tsx` — `LimitedInput` และ `LimitedTextarea` ที่จัดการ `compositionstart`/`compositionend` ให้พิมพ์ภาษาไทยบน Android IME ได้โดยไม่ล้างข้อความเมื่อเกิน `maxLength`
 - `src/components/ui/ZoomableImageViewer.tsx` — `ZoomableImageViewport` และ `FullscreenImageModal` รองรับ Pinch-to-zoom, Double-tap, Scroll wheel, และ Drag/Pan (1x–4x)
 
@@ -83,10 +86,11 @@
 | `src/lib/uploadToken.ts` | `createUploadToken()`, `verifyUploadToken()` (HMAC-SHA256 + `timingSafeEqual` ผูก `entryId` กับ Stage 2) |
 | `src/lib/adminAuth.ts` | `verifyAdminPassword()`, `createAdminSessionToken()`, `verifyAdminSessionToken()`, `isAdminRequestAuthorized()` |
 | `src/lib/zipBuilder.ts` | `buildZipBlob()` (สร้างไฟล์ `.zip` แบบ STORE พร้อม UTF-8 filenames สำหรับ Export ใน `/admin`) |
+| `src/lib/avatarSeed.ts` | `hashAvatarSeed()`, `resolveEntryAuthorAvatarSeed()` (แฮช `client_fingerprint` เป็น `author_avatar_seed` ฝั่ง Server โดยไม่เปิดเผย Token ดิบ) |
 
 ### 2.5 Database & Config
 
-- `supabase/schema.sql` — ตาราง `guestbook_entries`, Partial index `idx_guestbook_visible_created`, RPC `increment_like` / `decrement_like`, RLS policies (`Public can view visible guestbook entries`, `Public can insert guestbook entries`), `ALTER PUBLICATION supabase_realtime ADD TABLE guestbook_entries`
+- `supabase/schema.sql` — ตาราง `guestbook_entries` และ `guestbook_replies`, Index, RPC `increment_like` / `decrement_like`, RLS policies, และ Supabase Realtime publication สำหรับทั้ง 2 ตาราง
 - `next.config.ts` — ตั้งค่า `@ducanh2912/next-pwa` (ปิดใน dev, cache รูป `StaleWhileRevalidate` 120 รูป / 7 วัน), `images: { unoptimized: true }`
 - `public/manifest.json` — PWA manifest (`GradBook`, standalone, `#090d16`)
 
