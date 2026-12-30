@@ -45,7 +45,10 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       entries: rows,
       count: typeof count === "number" ? count : undefined,
-      hasMore: rows.length === limit,
+      hasMore:
+        typeof count === "number"
+          ? offset + rows.length < count
+          : rows.length === limit,
     });
   } catch (err) {
     console.error("[admin GET] error:", err);

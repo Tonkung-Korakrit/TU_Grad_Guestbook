@@ -12,6 +12,7 @@ import {
   MAX_GUEST_NAME_LENGTH,
   MAX_MESSAGE_LENGTH,
   MAX_RELATION_TAG_LENGTH,
+  RELATION_TAGS,
 } from "@/types/database";
 
 const RECENT_POSTS = new Map<string, number>();
@@ -93,11 +94,58 @@ export async function GET(req: NextRequest) {
     24,
     Math.max(1, Number(searchParams.get("limit") || "12") || 12)
   );
+  const rawQuery = (searchParams.get("q") || "").trim().slice(0, 80);
+  const rawTag = (searchParams.get("tag") || "").trim().slice(0, MAX_RELATION_TAG_LENGTH);
+  const isFiltered = Boolean(rawQuery) || (Boolean(rawTag) && rawTag !== "ALL");
 
-  const { data, error, count } = await supabase
+  let query = supabase
     .from("guestbook_entries")
-    .select(ENTRY_SELECT_COLUMNS, { count: offset === 0 ? "exact" : undefined })
-    .eq("is_visible", true)
+    .select(ENTRY_SELECT_COLUMNS, {
+      count: offset === 0 || isFiltered ? "exact" : undefined,
+    })
+    .eq("is_visible", true);
+
+  if (rawTag && rawTag !== "ALL") {
+    if (rawTag === "Other") {
+      const known = new Set<string>(
+        RELATION_TAGS.filter((t) => t !== "Other")
+      );
+      const { data: activeTags } = await supabase
+        .from("guestbook_relation_tags")
+        .select("label")
+        .eq("is_active", true);
+      if (Array.isArray(activeTags)) {
+        for (const row of activeTags) {
+          const label = String(row.label || "").trim();
+          if (label && label !== "Other") known.add(label);
+        }
+      }
+      query = query.not("relation_tag", "is", null);
+      if (known.size > 0) {
+        const quotedList = Array.from(known)
+          .map((t) => `"${t.replace(/"/g, '\\"')}"`)
+          .join(",");
+        query = query.not("relation_tag", "in", `(${quotedList})`);
+      }
+    } else {
+      query = query.eq("relation_tag", rawTag);
+    }
+  }
+
+  if (rawQuery) {
+    // Strip PostgREST .or() delimiters and escape LIKE wildcards
+    const safeQ = rawQuery
+      .replace(/[,()]/g, " ")
+      .replace(/[\\%_]/g, (m) => `\\${m}`)
+      .trim();
+    if (safeQ) {
+      query = query.or(
+        `guest_name.ilike.%${safeQ}%,message.ilike.%${safeQ}%,relation_tag.ilike.%${safeQ}%`
+      );
+    }
+  }
+
+  const { data, error, count } = await query
     .order("created_at", { ascending: false })
     .range(offset, offset + limit - 1);
 
@@ -112,7 +160,9 @@ export async function GET(req: NextRequest) {
     },
     {
       headers: {
-        "Cache-Control": "public, s-maxage=5, stale-while-revalidate=30",
+        "Cache-Control": isFiltered
+          ? "no-store"
+          : "public, s-maxage=5, stale-while-revalidate=30",
       },
     }
   );
