@@ -81,10 +81,26 @@ export function PhotoGrid({
   const [sheetDragY, setSheetDragY] = useState(0);
   const [showCameraModal, setShowCameraModal] = useState(false);
 
-  const handleQuickPickFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []).slice(0, MAX_BATCH_PHOTOS);
-    if (files.length === 0) return;
-    setPendingPickedFiles(files);
+  const handleQuickPickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const rawFiles = Array.from(e.target.files || []).slice(0, MAX_BATCH_PHOTOS);
+    if (rawFiles.length === 0) return;
+
+    // Read file bytes into memory before resetting input / unmounting on navigation
+    const materialized = await Promise.all(
+      rawFiles.map(async (f) => {
+        try {
+          const buf = await f.arrayBuffer();
+          return new File([buf], f.name, {
+            type: f.type || "image/jpeg",
+            lastModified: f.lastModified,
+          });
+        } catch {
+          return f;
+        }
+      })
+    );
+
+    setPendingPickedFiles(materialized);
     e.target.value = "";
     router.push("/upload");
   };
