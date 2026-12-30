@@ -1,36 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
-import {
-  getSupabaseAdmin,
-  getSupabaseClient,
-  isSupabaseConfigured,
-} from "@/lib/supabase";
+import { getSupabaseAdmin, isSupabaseConfigured } from "@/lib/supabase";
 import { getR2PublicUrl, isR2Configured } from "@/lib/r2";
 import { validateGuestbookContent } from "@/lib/profanityFilter";
 import { createUploadToken } from "@/lib/uploadToken";
-import { resolveEntryAuthorAvatarSeed } from "@/lib/avatarSeed";
+import {
+  ENTRY_SELECT_COLUMNS,
+  getSingleVisibleEntry,
+  getVisibleGuestbookPage,
+  toPublicGuestbookEntry,
+} from "@/lib/guestbookQueries";
 import {
   MAX_GUEST_NAME_LENGTH,
   MAX_MESSAGE_LENGTH,
   MAX_RELATION_TAG_LENGTH,
-  RELATION_TAGS,
 } from "@/types/database";
 
 const RECENT_POSTS = new Map<string, number>();
 const RATE_LIMIT_WINDOW_MS = 8_000;
-const ENTRY_SELECT_COLUMNS =
-  "id, guest_name, relation_tag, message, thumb_image_url, original_image_url, thumb_storage_key, original_storage_key, media_items, likes_count, is_visible, client_fingerprint, created_at";
-
-function toPublicEntry(row: Record<string, unknown>) {
-  const { client_fingerprint, id, ...rest } = row;
-  return {
-    ...rest,
-    id,
-    author_avatar_seed: resolveEntryAuthorAvatarSeed(
-      String(id),
-      typeof client_fingerprint === "string" ? client_fingerprint : null
-    ),
-  };
-}
 
 function checkRateLimit(key: string): boolean {
   const now = Date.now();
@@ -56,31 +42,17 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const supabase = getSupabaseClient();
-  if (!supabase) {
-    return NextResponse.json(
-      { error: "Supabase client unavailable." },
-      { status: 503 }
-    );
-  }
-
   const { searchParams } = new URL(req.url);
   const singleId = searchParams.get("id");
 
   if (singleId) {
-    const { data, error } = await supabase
-      .from("guestbook_entries")
-      .select(ENTRY_SELECT_COLUMNS)
-      .eq("id", singleId)
-      .eq("is_visible", true)
-      .single();
-
-    if (error || !data) {
+    const entry = await getSingleVisibleEntry(singleId);
+    if (!entry) {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
 
     return NextResponse.json(
-      { entry: toPublicEntry(data) },
+      { entry },
       {
         headers: {
           "Cache-Control": "public, s-maxage=30, stale-while-revalidate=120",
@@ -95,69 +67,27 @@ export async function GET(req: NextRequest) {
     Math.max(1, Number(searchParams.get("limit") || "12") || 12)
   );
   const rawQuery = (searchParams.get("q") || "").trim().slice(0, 80);
-  const rawTag = (searchParams.get("tag") || "").trim().slice(0, MAX_RELATION_TAG_LENGTH);
+  const rawTag = (searchParams.get("tag") || "")
+    .trim()
+    .slice(0, MAX_RELATION_TAG_LENGTH);
   const isFiltered = Boolean(rawQuery) || (Boolean(rawTag) && rawTag !== "ALL");
 
-  let query = supabase
-    .from("guestbook_entries")
-    .select(ENTRY_SELECT_COLUMNS, {
-      count: offset === 0 || isFiltered ? "exact" : undefined,
-    })
-    .eq("is_visible", true);
+  const page = await getVisibleGuestbookPage({
+    offset,
+    limit,
+    q: rawQuery,
+    tag: rawTag,
+  });
 
-  if (rawTag && rawTag !== "ALL") {
-    if (rawTag === "Other") {
-      const known = new Set<string>(
-        RELATION_TAGS.filter((t) => t !== "Other")
-      );
-      const { data: activeTags } = await supabase
-        .from("guestbook_relation_tags")
-        .select("label")
-        .eq("is_active", true);
-      if (Array.isArray(activeTags)) {
-        for (const row of activeTags) {
-          const label = String(row.label || "").trim();
-          if (label && label !== "Other") known.add(label);
-        }
-      }
-      query = query.not("relation_tag", "is", null);
-      if (known.size > 0) {
-        const quotedList = Array.from(known)
-          .map((t) => `"${t.replace(/"/g, '\\"')}"`)
-          .join(",");
-        query = query.not("relation_tag", "in", `(${quotedList})`);
-      }
-    } else {
-      query = query.eq("relation_tag", rawTag);
-    }
-  }
-
-  if (rawQuery) {
-    // Strip PostgREST .or() delimiters and escape LIKE wildcards
-    const safeQ = rawQuery
-      .replace(/[,()]/g, " ")
-      .replace(/[\\%_]/g, (m) => `\\${m}`)
-      .trim();
-    if (safeQ) {
-      query = query.or(
-        `guest_name.ilike.%${safeQ}%,message.ilike.%${safeQ}%,relation_tag.ilike.%${safeQ}%`
-      );
-    }
-  }
-
-  const { data, error, count } = await query
-    .order("created_at", { ascending: false })
-    .range(offset, offset + limit - 1);
-
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+  if (!page) {
+    return NextResponse.json(
+      { error: "Failed to load guestbook entries." },
+      { status: 500 }
+    );
   }
 
   return NextResponse.json(
-    {
-      entries: (data ?? []).map((row) => toPublicEntry(row)),
-      count: typeof count === "number" ? count : undefined,
-    },
+    page,
     {
       headers: {
         "Cache-Control": isFiltered
@@ -296,7 +226,7 @@ export async function POST(req: NextRequest) {
 
     const uploadToken = createUploadToken(data.id);
     return NextResponse.json(
-      { entry: toPublicEntry(data), uploadToken },
+      { entry: toPublicGuestbookEntry(data), uploadToken },
       { status: 201 }
     );
   } catch (err) {
