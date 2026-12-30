@@ -1,6 +1,12 @@
 import type { Metadata } from "next";
-import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
+import {
+  getActiveRelationTagsList,
+  getSingleVisibleEntry,
+  getVisibleGuestbookPage,
+} from "@/lib/guestbookQueries";
 import { HomePageClient } from "@/components/gallery/HomePageClient";
+
+export const dynamic = "force-dynamic";
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -18,25 +24,13 @@ export async function generateMetadata({
   const eventTitle =
     process.env.NEXT_PUBLIC_EVENT_TITLE || "Graduation Interactive Guestbook";
 
-  if (!photoId || !UUID_REGEX.test(photoId) || !isSupabaseConfigured()) {
+  if (!photoId || !UUID_REGEX.test(photoId)) {
     return {
       title: `${eventTitle} | ${graduateName}`,
     };
   }
 
-  const supabase = getSupabaseClient();
-  if (!supabase) {
-    return {
-      title: `${eventTitle} | ${graduateName}`,
-    };
-  }
-
-  const { data } = await supabase
-    .from("guestbook_entries")
-    .select("guest_name, relation_tag, message, thumb_image_url")
-    .eq("id", photoId)
-    .eq("is_visible", true)
-    .single();
+  const data = await getSingleVisibleEntry(photoId);
 
   if (!data) {
     return {
@@ -71,6 +65,30 @@ export async function generateMetadata({
   };
 }
 
-export default function HomePage() {
-  return <HomePageClient />;
+export default async function HomePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ photo?: string | string[] }>;
+}) {
+  const resolved = await searchParams;
+  const rawPhoto = resolved?.photo;
+  const photoId = Array.isArray(rawPhoto) ? rawPhoto[0] : rawPhoto;
+  const validPhotoId =
+    photoId && UUID_REGEX.test(photoId) ? photoId : undefined;
+
+  const [initialPage, initialRelationTags, initialSharedEntry] =
+    await Promise.all([
+      getVisibleGuestbookPage({ offset: 0, limit: 12 }),
+      getActiveRelationTagsList(),
+      validPhotoId ? getSingleVisibleEntry(validPhotoId) : Promise.resolve(null),
+    ]);
+
+  return (
+    <HomePageClient
+      initialEntries={initialPage ? initialPage.entries : null}
+      initialCount={initialPage?.count}
+      initialRelationTags={initialRelationTags}
+      initialSharedEntry={initialSharedEntry}
+    />
+  );
 }

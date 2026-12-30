@@ -65,9 +65,17 @@ function prioritizeMyLatest(
 }
 
 export function PhotoGrid({
+  initialEntries = null,
+  initialCount,
+  initialFilterTags,
+  initialSharedEntry = null,
   onCountChange,
   refreshSignal = 0,
 }: {
+  initialEntries?: GuestbookEntry[] | null;
+  initialCount?: number;
+  initialFilterTags?: string[];
+  initialSharedEntry?: GuestbookEntry | null;
   onCountChange?: (count: number) => void;
   refreshSignal?: number;
 }) {
@@ -105,13 +113,21 @@ export function PhotoGrid({
     router.push("/upload");
   };
 
-  const [entries, setEntries] = useState<GuestbookEntry[]>([]);
+  const [entries, setEntries] = useState<GuestbookEntry[]>(
+    () => initialEntries ?? []
+  );
   const [heroIndex, setHeroIndex] = useState(0);
   const [myLatestId, setMyLatestId] = useState<string | null>(null);
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(initialEntries === null);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [hasMore, setHasMore] = useState(true);
+  const [hasMore, setHasMore] = useState(() =>
+    initialEntries !== null
+      ? initialEntries.length === PAGE_SIZE &&
+        (typeof initialCount !== "number" ||
+          initialEntries.length < initialCount)
+      : true
+  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
@@ -122,13 +138,19 @@ export function PhotoGrid({
   const [showAllGrid, setShowAllGrid] = useState(false);
   const [gridSearch, setGridSearch] = useState("");
   const [gridTagFilter, setGridTagFilter] = useState<string>("ALL");
-  const [filterTags, setFilterTags] = useState<string[]>([...RELATION_TAGS]);
+  const [filterTags, setFilterTags] = useState<string[]>(() =>
+    initialFilterTags && initialFilterTags.length > 0
+      ? initialFilterTags
+      : [...RELATION_TAGS]
+  );
   const [searchResults, setSearchResults] = useState<GuestbookEntry[] | null>(null);
   const [searchTotalCount, setSearchTotalCount] = useState<number | null>(null);
   const [searchHasMore, setSearchHasMore] = useState(false);
   const [searchingDb, setSearchingDb] = useState(false);
   const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
-  const [totalServerCount, setTotalServerCount] = useState<number | null>(null);
+  const [totalServerCount, setTotalServerCount] = useState<number | null>(() =>
+    typeof initialCount === "number" ? initialCount : null
+  );
   const [liveToastEntry, setLiveToastEntry] = useState<GuestbookEntry | null>(
     null
   );
@@ -138,8 +160,20 @@ export function PhotoGrid({
   const isStripPaused = useRef<boolean>(false);
   const resumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRemainder = useRef<number>(0);
-  const totalCountRef = useRef<number>(0);
-  const serverOffsetRef = useRef<number>(0);
+  const totalCountRef = useRef<number>(initialCount ?? 0);
+  const serverOffsetRef = useRef<number>(
+    initialEntries ? initialEntries.length : 0
+  );
+  const loadingMoreRef = useRef<boolean>(false);
+  const loadingMoreSearchRef = useRef<boolean>(false);
+  const desktopGridRootRef = useRef<HTMLDivElement>(null);
+  const desktopGridSentinelRef = useRef<HTMLDivElement>(null);
+  const allGridRootRef = useRef<HTMLDivElement>(null);
+  const allGridSentinelRef = useRef<HTMLDivElement>(null);
+  const hasSsrEntriesRef = useRef<boolean>(initialEntries !== null);
+  const hasSsrTagsRef = useRef<boolean>(
+    Boolean(initialFilterTags && initialFilterTags.length > 0)
+  );
   const heroIndexRef = useRef<number>(0);
   const entriesRef = useRef<GuestbookEntry[]>([]);
   const handledInitialPhotoRef = useRef<string | null>(null);
@@ -207,8 +241,13 @@ export function PhotoGrid({
         return;
       }
 
-      if (append) setLoadingMoreSearch(true);
-      else setSearchingDb(true);
+      if (append) {
+        if (loadingMoreSearchRef.current) return;
+        loadingMoreSearchRef.current = true;
+        setLoadingMoreSearch(true);
+      } else {
+        setSearchingDb(true);
+      }
 
       try {
         const params = new URLSearchParams({
@@ -251,7 +290,10 @@ export function PhotoGrid({
       } finally {
         if (!signal?.aborted) {
           setSearchingDb(false);
-          setLoadingMoreSearch(false);
+          if (append) {
+            loadingMoreSearchRef.current = false;
+            setLoadingMoreSearch(false);
+          }
         }
       }
     },
@@ -279,16 +321,51 @@ export function PhotoGrid({
     const t = setTimeout(() => {
       getClientFingerprint();
       setLikedIds(getLikedEntryIds());
-      setMyLatestId(getMyLatestEntryId());
-    }, 0);
-    fetch("/api/relation-tags")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { tags?: string[] } | null) => {
-        if (data?.tags && data.tags.length > 0) {
-          setFilterTags(data.tags);
+      const localLatestId = getMyLatestEntryId();
+      setMyLatestId(localLatestId);
+
+      if (hasSsrEntriesRef.current) {
+        const ssrRows = entriesRef.current;
+        if (ssrRows.length > 0) {
+          try {
+            localStorage.setItem(FEED_CACHE_KEY, JSON.stringify(ssrRows));
+          } catch {
+            // ignore storage quota
+          }
         }
-      })
-      .catch(() => null);
+        if (localLatestId) {
+          if (ssrRows.some((r) => r.id === localLatestId)) {
+            setEntries((prev) => prioritizeMyLatest(prev, localLatestId));
+          } else {
+            fetch(`/api/entries?id=${encodeURIComponent(localLatestId)}`)
+              .then((res) => (res.ok ? res.json() : null))
+              .then((data: { entry?: GuestbookEntry } | null) => {
+                if (data?.entry) {
+                  const mine = data.entry;
+                  setEntries((prev) => {
+                    if (prev.some((e) => e.id === mine.id)) {
+                      return prioritizeMyLatest(prev, localLatestId);
+                    }
+                    return prioritizeMyLatest([mine, ...prev], localLatestId);
+                  });
+                }
+              })
+              .catch(() => null);
+          }
+        }
+      }
+    }, 0);
+
+    if (!hasSsrTagsRef.current) {
+      fetch("/api/relation-tags")
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { tags?: string[] } | null) => {
+          if (data?.tags && data.tags.length > 0) {
+            setFilterTags(data.tags);
+          }
+        })
+        .catch(() => null);
+    }
     return () => clearTimeout(t);
   }, []);
 
@@ -299,8 +376,13 @@ export function PhotoGrid({
         return;
       }
 
-      if (append) setLoadingMore(true);
-      else if (!silent) setLoading(true);
+      if (append) {
+        if (loadingMoreRef.current) return;
+        loadingMoreRef.current = true;
+        setLoadingMore(true);
+      } else if (!silent) {
+        setLoading(true);
+      }
       setErrorMsg(null);
 
       try {
@@ -401,18 +483,106 @@ export function PhotoGrid({
         setErrorMsg("ไม่สามารถโหลดแกลเลอรีได้ สัญญาณอาจไม่เสถียร");
       } finally {
         setLoading(false);
-        setLoadingMore(false);
+        if (append) {
+          loadingMoreRef.current = false;
+          setLoadingMore(false);
+        }
       }
     },
     [configured, onCountChange]
   );
 
   useEffect(() => {
+    if (hasSsrEntriesRef.current) return;
     const t = setTimeout(() => {
       void fetchPage(0, false);
     }, 0);
     return () => clearTimeout(t);
   }, [fetchPage]);
+
+  // Smart prefetch when user swipes/browses near the end of loaded posts
+  useEffect(() => {
+    if (
+      !configured ||
+      loading ||
+      !hasMore ||
+      entries.length === 0 ||
+      loadingMoreRef.current ||
+      (typeof navigator !== "undefined" && !navigator.onLine)
+    ) {
+      return;
+    }
+    if (heroIndex >= entries.length - 3) {
+      void fetchPage(serverOffsetRef.current, true);
+    }
+  }, [heroIndex, entries.length, hasMore, loading, configured, fetchPage]);
+
+  // Auto-load next page when scrolling near bottom of PC right-column grid
+  useEffect(() => {
+    if (!hasMore || loading) return;
+    const root = desktopGridRootRef.current;
+    const sentinel = desktopGridSentinelRef.current;
+    if (!root || !sentinel || typeof IntersectionObserver === "undefined") {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (obsEntries) => {
+        if (
+          obsEntries.some((e) => e.isIntersecting) &&
+          !loadingMoreRef.current &&
+          (typeof navigator === "undefined" || navigator.onLine)
+        ) {
+          void fetchPage(serverOffsetRef.current, true);
+        }
+      },
+      { root, rootMargin: "80px" }
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMore, loading, entries.length, fetchPage]);
+
+  // Auto-load next page when scrolling near bottom of All Photos Masonry modal
+  useEffect(() => {
+    if (!showAllGrid) return;
+    const activeHasMore =
+      isGridFiltered && searchResults !== null ? searchHasMore : hasMore;
+    if (!activeHasMore) return;
+
+    const root = allGridRootRef.current;
+    const sentinel = allGridSentinelRef.current;
+    if (!root || !sentinel || typeof IntersectionObserver === "undefined") {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (obsEntries) => {
+        if (!obsEntries.some((e) => e.isIntersecting)) return;
+        if (typeof navigator !== "undefined" && !navigator.onLine) return;
+
+        if (isGridFiltered && searchResults !== null) {
+          if (!loadingMoreSearchRef.current) {
+            void fetchDbSearch(searchResults.length, true);
+          }
+        } else if (!loadingMoreRef.current) {
+          void fetchPage(serverOffsetRef.current, true);
+        }
+      },
+      { root, rootMargin: "180px" }
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [
+    showAllGrid,
+    isGridFiltered,
+    searchResults,
+    searchHasMore,
+    hasMore,
+    fetchDbSearch,
+    fetchPage,
+  ]);
 
   useEffect(() => {
     if (refreshSignal <= 0) return;
@@ -422,7 +592,7 @@ export function PhotoGrid({
     return () => clearTimeout(t);
   }, [refreshSignal, fetchPage]);
 
-  // Handle shared ?photo=<id> link (only once per initialPhotoId after initial load)
+  // Handle shared ?photo=<id> link (preferring SSR-loaded initialSharedEntry)
   useEffect(() => {
     if (!initialPhotoId || !configured || loading) return;
     if (handledInitialPhotoRef.current === initialPhotoId) return;
@@ -433,6 +603,18 @@ export function PhotoGrid({
       const t = setTimeout(() => {
         setHeroIndex(idx);
         setModalEntry(entries[idx]);
+      }, 0);
+      return () => clearTimeout(t);
+    }
+
+    if (initialSharedEntry && initialSharedEntry.id === initialPhotoId) {
+      const t = setTimeout(() => {
+        setEntries((prev) => {
+          if (prev.some((e) => e.id === initialSharedEntry.id)) return prev;
+          return [initialSharedEntry, ...prev];
+        });
+        setHeroIndex(0);
+        setModalEntry(initialSharedEntry);
       }, 0);
       return () => clearTimeout(t);
     }
@@ -451,7 +633,7 @@ export function PhotoGrid({
         }
       })
       .catch(() => null);
-  }, [initialPhotoId, entries, configured, loading]);
+  }, [initialPhotoId, initialSharedEntry, entries, configured, loading]);
 
   // Supabase Realtime updates
   useEffect(() => {
@@ -480,11 +662,16 @@ export function PhotoGrid({
           setEntries((prev) => {
             if (prev.some((e) => e.id === newEntry.id)) return prev;
             serverOffsetRef.current += 1;
-            const next = prioritizeMyLatest([newEntry, ...prev], latestMine);
-            totalCountRef.current = Math.max(totalCountRef.current + 1, next.length);
-            onCountChange?.(totalCountRef.current);
-            return next;
+            return prioritizeMyLatest([newEntry, ...prev], latestMine);
           });
+          if (!entriesRef.current.some((e) => e.id === newEntry.id)) {
+            totalCountRef.current = Math.max(
+              totalCountRef.current + 1,
+              entriesRef.current.length + 1
+            );
+            setTotalServerCount(totalCountRef.current);
+            onCountChange?.(totalCountRef.current);
+          }
 
           if (latestMine === newEntry.id) {
             setMyLatestId(newEntry.id);
@@ -516,20 +703,28 @@ export function PhotoGrid({
         },
         (payload) => {
           const updated = payload.new as GuestbookEntry;
+          const existedBefore = entriesRef.current.some(
+            (e) => e.id === updated.id
+          );
+          if (!updated.is_visible && existedBefore) {
+            totalCountRef.current = Math.max(0, totalCountRef.current - 1);
+            setTotalServerCount(totalCountRef.current);
+            onCountChange?.(totalCountRef.current);
+          } else if (updated.is_visible && !existedBefore) {
+            totalCountRef.current = Math.max(
+              totalCountRef.current + 1,
+              entriesRef.current.length + 1
+            );
+            setTotalServerCount(totalCountRef.current);
+            onCountChange?.(totalCountRef.current);
+          }
           setEntries((prev) => {
             const exists = prev.some((e) => e.id === updated.id);
             if (!updated.is_visible) {
-              if (!exists) return prev;
-              const next = prev.filter((e) => e.id !== updated.id);
-              totalCountRef.current = Math.max(0, totalCountRef.current - 1);
-              onCountChange?.(totalCountRef.current);
-              return next;
+              return exists ? prev.filter((e) => e.id !== updated.id) : prev;
             }
             if (!exists) {
-              const next = [updated, ...prev];
-              totalCountRef.current = Math.max(totalCountRef.current + 1, next.length);
-              onCountChange?.(totalCountRef.current);
-              return next;
+              return [updated, ...prev];
             }
             return prev.map((e) => (e.id === updated.id ? updated : e));
           });
@@ -549,13 +744,17 @@ export function PhotoGrid({
         (payload) => {
           const deletedId = (payload.old as { id?: string })?.id;
           if (!deletedId) return;
-          setEntries((prev) => {
-            if (!prev.some((e) => e.id === deletedId)) return prev;
-            const next = prev.filter((e) => e.id !== deletedId);
+          const existed = entriesRef.current.some((e) => e.id === deletedId);
+          if (existed) {
             totalCountRef.current = Math.max(0, totalCountRef.current - 1);
+            setTotalServerCount(totalCountRef.current);
             onCountChange?.(totalCountRef.current);
-            return next;
-          });
+          }
+          setEntries((prev) =>
+            prev.some((e) => e.id === deletedId)
+              ? prev.filter((e) => e.id !== deletedId)
+              : prev
+          );
           setModalEntry((cur) => (cur?.id === deletedId ? null : cur));
         }
       )
@@ -1286,7 +1485,10 @@ export function PhotoGrid({
             </button>
           </div>
 
-          <div className="grid grid-cols-2 xl:grid-cols-3 gap-2.5 max-h-[340px] overflow-y-auto pr-1">
+          <div
+            ref={desktopGridRootRef}
+            className="grid grid-cols-2 xl:grid-cols-3 gap-2.5 max-h-[340px] overflow-y-auto pr-1"
+          >
             {entries.map((entry, idx) => {
               const isHero = idx === safeHeroIndex;
               const isMine = entry.id === myLatestId;
@@ -1314,6 +1516,13 @@ export function PhotoGrid({
                 </button>
               );
             })}
+            {hasMore && (
+              <div
+                ref={desktopGridSentinelRef}
+                aria-hidden="true"
+                className="col-span-full h-1"
+              />
+            )}
           </div>
 
           {hasMore && (
@@ -1485,7 +1694,10 @@ export function PhotoGrid({
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-5">
+            <div
+              ref={allGridRootRef}
+              className="flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-5"
+            >
               {(() => {
                 const displayGridEntries =
                   isGridFiltered && searchResults !== null
@@ -1635,7 +1847,10 @@ export function PhotoGrid({
                     </div>
 
                     {gridCanLoadMore && (
-                      <div className="flex justify-center pb-4">
+                      <div
+                        ref={allGridSentinelRef}
+                        className="flex justify-center pb-4"
+                      >
                         <button
                           type="button"
                           disabled={gridLoadingMore}

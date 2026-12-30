@@ -5,9 +5,22 @@ import { TerminalBanner } from "@/components/ui/TerminalBanner";
 import { NetworkStatusBanner } from "@/components/ui/NetworkStatusBanner";
 import { PhotoGrid } from "@/components/gallery/PhotoGrid";
 import { HomeGallerySkeleton } from "@/components/gallery/HomeGallerySkeleton";
+import type { GuestbookEntry } from "@/types/database";
 
-export function HomePageClient() {
-  const [totalCount, setTotalCount] = useState<number | undefined>(undefined);
+interface HomePageClientProps {
+  initialEntries?: GuestbookEntry[] | null;
+  initialCount?: number;
+  initialRelationTags?: string[];
+  initialSharedEntry?: GuestbookEntry | null;
+}
+
+export function HomePageClient({
+  initialEntries = null,
+  initialCount,
+  initialRelationTags,
+  initialSharedEntry = null,
+}: HomePageClientProps) {
+  const [totalCount, setTotalCount] = useState<number | undefined>(initialCount);
   const [refreshKey, setRefreshKey] = useState(0);
 
   return (
@@ -19,6 +32,10 @@ export function HomePageClient() {
       <main className="flex-1 flex flex-col">
         <Suspense fallback={<HomeGallerySkeleton />}>
           <PhotoGrid
+            initialEntries={initialEntries}
+            initialCount={initialCount}
+            initialFilterTags={initialRelationTags}
+            initialSharedEntry={initialSharedEntry}
             refreshSignal={refreshKey}
             onCountChange={setTotalCount}
           />
