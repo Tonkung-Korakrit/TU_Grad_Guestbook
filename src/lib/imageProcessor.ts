@@ -187,6 +187,53 @@ export async function processDualImage(
   }
 }
 
+async function flipBlobHorizontally(blob: Blob, name: string): Promise<File> {
+  const file =
+    blob instanceof File
+      ? blob
+      : new File([blob], name, { type: blob.type || "image/jpeg" });
+  const { img, cleanup } = await loadImageElement(file);
+  try {
+    const width = img.naturalWidth || img.width;
+    const height = img.naturalHeight || img.height;
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("2D canvas context unavailable");
+
+    ctx.translate(width, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const mime = blob.type || "image/jpeg";
+    const quality = mime === "image/webp" ? 0.85 : 0.92;
+    const flippedBlob = await canvasToBlob(canvas, mime, quality);
+    return new File([flippedBlob], name, {
+      type: flippedBlob.type || mime,
+      lastModified: Date.now(),
+    });
+  } finally {
+    cleanup();
+  }
+}
+
+export async function flipDualImagesHorizontally(
+  dual: DualProcessedImages
+): Promise<DualProcessedImages> {
+  const [thumbnail, original] = await Promise.all([
+    flipBlobHorizontally(dual.thumbnail, dual.thumbnail.name),
+    flipBlobHorizontally(dual.original, dual.original.name),
+  ]);
+  return {
+    thumbnail,
+    original,
+    rawSize: dual.rawSize,
+    thumbSize: thumbnail.size,
+    originalSize: original.size,
+  };
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;

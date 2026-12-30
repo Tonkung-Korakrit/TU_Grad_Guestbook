@@ -16,6 +16,7 @@ import {
   Trash2,
   ChevronLeft,
   ChevronRight,
+  FlipHorizontal2,
 } from "lucide-react";
 import { FullscreenImageModal } from "@/components/ui/ZoomableImageViewer";
 import { RelationDropdown } from "@/components/ui/RelationDropdown";
@@ -25,6 +26,7 @@ import {
 } from "@/components/ui/LimitedFields";
 import {
   DualProcessedImages,
+  flipDualImagesHorizontally,
   formatBytes,
   processDualImage,
   triggerDownload,
@@ -97,6 +99,7 @@ export function PhotoUploader() {
     useState<Blob | null>(null);
   const [queuedOfflineNotice, setQueuedOfflineNotice] = useState(false);
   const [showFullPreview, setShowFullPreview] = useState(false);
+  const [flippingId, setFlippingId] = useState<string | null>(null);
 
   useEffect(() => {
     photosRef.current = photos;
@@ -271,10 +274,34 @@ export function PhotoUploader() {
 
   const handleSaveOriginalLocally = async (item: QueuedPhotoItem) => {
     const ext = item.rawFile.name.split(".").pop() || "jpg";
-    await triggerDownload(item.rawFile, `grad-congrats-${Date.now()}.${ext}`);
+    const fileToSave = item.processed?.original || item.rawFile;
+    await triggerDownload(fileToSave, `grad-congrats-${Date.now()}.${ext}`);
     setPhotos((prev) =>
       prev.map((p) => (p.id === item.id ? { ...p, savedLocally: true } : p))
     );
+  };
+
+  const handleFlipPhoto = async (item: QueuedPhotoItem) => {
+    if (!item.processed || flippingId || uploading) return;
+    setFlippingId(item.id);
+    try {
+      const flippedDual = await flipDualImagesHorizontally(item.processed);
+      const nextPreviewUrl = URL.createObjectURL(flippedDual.original);
+      setPhotos((prev) =>
+        prev.map((p) => {
+          if (p.id !== item.id) return p;
+          URL.revokeObjectURL(p.previewUrl);
+          return {
+            ...p,
+            previewUrl: nextPreviewUrl,
+            processed: flippedDual,
+            savedLocally: false,
+          };
+        })
+      );
+    } finally {
+      setFlippingId(null);
+    }
   };
 
   const resetForm = () => {
@@ -441,7 +468,7 @@ export function PhotoUploader() {
         ref={cameraInputRef}
         type="file"
         accept="image/*"
-        capture="environment"
+        capture="user"
         onChange={handleFilesSelected}
         className="hidden"
       />
@@ -637,29 +664,48 @@ export function PhotoUploader() {
                 </>
               )}
 
-              {/* Bottom-left Compact Save Original Pill */}
-              <button
-                type="button"
-                onClick={() => handleSaveOriginalLocally(activePhoto)}
-                title={`บันทึกรูปต้นฉบับ (${formatBytes(activePhoto.rawFile.size)})`}
-                className={`absolute bottom-2.5 left-2.5 z-10 inline-flex items-center gap-1.5 rounded-full backdrop-blur-md px-2.5 py-1.5 text-[11px] font-medium transition ${
-                  activePhoto.savedLocally
-                    ? "bg-emerald-500/25 ring-1 ring-emerald-400/60 text-emerald-200"
-                    : "bg-black/65 hover:bg-black/90 ring-1 ring-white/15 text-slate-200"
-                }`}
-              >
-                {activePhoto.savedLocally ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-300" />
-                    <span>เซฟแล้ว</span>
-                  </>
-                ) : (
-                  <>
-                    <ImageDown className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>เซฟต้นฉบับ</span>
-                  </>
+              {/* Bottom-left Compact Save & Flip Pills */}
+              <div className="absolute bottom-2.5 left-2.5 z-10 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleSaveOriginalLocally(activePhoto)}
+                  title={`บันทึกรูปต้นฉบับ (${formatBytes(activePhoto.rawFile.size)})`}
+                  className={`inline-flex items-center gap-1.5 rounded-full backdrop-blur-md px-2.5 py-1.5 text-[11px] font-medium transition ${
+                    activePhoto.savedLocally
+                      ? "bg-emerald-500/25 ring-1 ring-emerald-400/60 text-emerald-200"
+                      : "bg-black/65 hover:bg-black/90 ring-1 ring-white/15 text-slate-200"
+                  }`}
+                >
+                  {activePhoto.savedLocally ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-300" />
+                      <span>เซฟแล้ว</span>
+                    </>
+                  ) : (
+                    <>
+                      <ImageDown className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>เซฟต้นฉบับ</span>
+                    </>
+                  )}
+                </button>
+
+                {activePhoto.processed && (
+                  <button
+                    type="button"
+                    disabled={flippingId === activePhoto.id || uploading}
+                    onClick={() => void handleFlipPhoto(activePhoto)}
+                    title="กลับด้านภาพซ้าย-ขวา"
+                    className="inline-flex items-center gap-1 rounded-full bg-black/65 hover:bg-black/90 backdrop-blur-md ring-1 ring-white/15 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:text-cyan-300 disabled:opacity-50 transition"
+                  >
+                    {flippingId === activePhoto.id ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-300" />
+                    ) : (
+                      <FlipHorizontal2 className="w-3.5 h-3.5 text-cyan-300" />
+                    )}
+                    <span>กลับด้าน</span>
+                  </button>
                 )}
-              </button>
+              </div>
 
               {/* Bottom-center Pagination Dots */}
               {photos.length > 1 && (
@@ -764,7 +810,7 @@ export function PhotoUploader() {
                 maxLength={MAX_MESSAGE_LENGTH}
                 defaultValue={message}
                 onValueChange={setMessage}
-                placeholder="เขียนคำอวยพรสั้นๆ ให้บัณฑิต..."
+                placeholder="เขียนคำอวยพรสั้นๆ ให้บัณฑิต TonKung ..."
                 className="w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition resize-none"
               />
             </div>
