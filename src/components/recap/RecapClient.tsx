@@ -7,12 +7,12 @@ import {
   Camera,
   Check,
   GraduationCap,
+  GraduationCapIcon,
   Heart,
   Images,
   MessageCircle,
   Printer,
-  Share2,
-  Sparkles,
+  Send,
   Trophy,
   Users,
 } from "lucide-react";
@@ -81,8 +81,8 @@ export function RecapClient({ data }: { data: GraduationRecapData | null }) {
                 </>
               ) : (
                 <>
-                  <Share2 className="w-3.5 h-3.5" />
-                  <span>แชร์ Recap</span>
+                  <Send className="w-3.5 h-3.5" />
+                  <span>แชร์</span>
                 </>
               )}
             </button>
@@ -103,7 +103,7 @@ export function RecapClient({ data }: { data: GraduationRecapData | null }) {
         {/* Hero Banner */}
         <section className="relative overflow-hidden rounded-3xl border border-emerald-500/25 bg-gradient-to-br from-[#0d1826] via-[#0d1422] to-[#0a1d20] p-6 sm:p-8 shadow-[0_24px_70px_rgba(0,0,0,0.75)] print:border-slate-300 print:bg-slate-50 print:shadow-none">
           <div className="inline-flex items-center gap-2 rounded-full bg-emerald-500/15 border border-emerald-400/35 px-3 py-1 text-xs font-mono text-emerald-300 mb-3 print:text-emerald-700 print:border-emerald-300">
-            <Sparkles className="w-3.5 h-3.5" />
+            <GraduationCapIcon className="w-3.5 h-3.5" />
             <span>GRADUATION RECAP</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight print:text-slate-900">
