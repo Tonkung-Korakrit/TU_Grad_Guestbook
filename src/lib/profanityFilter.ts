@@ -19,6 +19,37 @@ const EN_PROFANITY = [
   "dickhead",
 ];
 
+// Romanized Thai (karaoke) profanity, avoiding benign English words
+const TH_KARAOKE_PROFANITY = [
+  "kuy",
+  "kuay",
+  "khuay",
+  "hee",
+  "hia",
+  "heeya",
+  "heea",
+  "yed",
+  "aisus",
+  "aisat",
+  "isas",
+  "isus",
+  "isad",
+  "edok",
+  "idok",
+  "dokthong",
+  "kahree",
+  "karee",
+  "ngian",
+  "taed",
+  "chibhai",
+  "janrai",
+  "rayam",
+  "maeng",
+  "aikwai",
+  "ikwai",
+  "pakma",
+];
+
 // Carefully chosen Thai profanity / insults avoiding common benign substrings
 const TH_PROFANITY = [
   "ควย",
@@ -80,7 +111,7 @@ export function containsProfanity(text?: string | null): boolean {
   if (!text || !text.trim()) return false;
 
   const enNorm = normalizeEnglish(text);
-  for (const word of EN_PROFANITY) {
+  for (const word of [...EN_PROFANITY, ...TH_KARAOKE_PROFANITY]) {
     const regex = new RegExp(`\\b${word}\\b`, "i");
     if (regex.test(enNorm)) return true;
   }
