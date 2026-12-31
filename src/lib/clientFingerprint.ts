@@ -2,6 +2,7 @@ const FINGERPRINT_KEY = "grad_guestbook_fp";
 const LAST_UPLOAD_KEY = "grad_guestbook_last_upload";
 const LIKED_ENTRIES_KEY = "grad_guestbook_liked_ids";
 const MY_LATEST_ENTRY_KEY = "grad_guestbook_my_latest_entry";
+const MY_ENTRY_IDS_KEY = "grad_guestbook_my_entry_ids";
 const SAVED_GUEST_NAME_KEY = "grad_guestbook_guest_name";
 const COOLDOWN_MS = 10_000;
 
@@ -44,14 +45,65 @@ export function recordUploadTimestamp(): void {
   localStorage.setItem(LAST_UPLOAD_KEY, String(Date.now()));
 }
 
+export function getMyEntryIds(): string[] {
+  if (typeof window === "undefined") return [];
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  try {
+    const raw = localStorage.getItem(MY_ENTRY_IDS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === "string" && item && !seen.has(item)) {
+            seen.add(item);
+            ids.push(item);
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore parse error
+  }
+  const latest = localStorage.getItem(MY_LATEST_ENTRY_KEY);
+  if (latest && !seen.has(latest)) {
+    ids.unshift(latest);
+  }
+  return ids;
+}
+
 export function setMyLatestEntryId(entryId: string): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || !entryId) return;
   localStorage.setItem(MY_LATEST_ENTRY_KEY, entryId);
+  const existing = getMyEntryIds().filter((id) => id !== entryId);
+  const updated = [entryId, ...existing].slice(0, 50);
+  try {
+    localStorage.setItem(MY_ENTRY_IDS_KEY, JSON.stringify(updated));
+  } catch {
+    // ignore storage quota
+  }
+}
+
+export function removeMyEntryId(entryId: string): void {
+  if (typeof window === "undefined" || !entryId) return;
+  const updated = getMyEntryIds().filter((id) => id !== entryId);
+  try {
+    localStorage.setItem(MY_ENTRY_IDS_KEY, JSON.stringify(updated));
+  } catch {
+    // ignore storage quota
+  }
+  if (localStorage.getItem(MY_LATEST_ENTRY_KEY) === entryId) {
+    if (updated[0]) {
+      localStorage.setItem(MY_LATEST_ENTRY_KEY, updated[0]);
+    } else {
+      localStorage.removeItem(MY_LATEST_ENTRY_KEY);
+    }
+  }
 }
 
 export function getMyLatestEntryId(): string | null {
   if (typeof window === "undefined") return null;
-  return localStorage.getItem(MY_LATEST_ENTRY_KEY);
+  return localStorage.getItem(MY_LATEST_ENTRY_KEY) || getMyEntryIds()[0] || null;
 }
 
 export function getLikedEntryIds(): Set<string> {

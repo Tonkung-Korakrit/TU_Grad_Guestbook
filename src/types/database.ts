@@ -19,6 +19,7 @@ export interface GuestbookEntry {
   is_visible: boolean;
   client_fingerprint?: string | null;
   author_avatar_seed?: string | null;
+  is_graduate_post?: boolean;
   created_at: string;
 }
 
@@ -71,4 +72,13 @@ export interface CustomRelationTag {
   label: string;
   is_active: boolean;
   created_at: string;
+}
+
+export interface EventAnnouncement {
+  is_active: boolean;
+  title: string;
+  message: string;
+  location?: string | null;
+  time_label?: string | null;
+  updated_at?: string;
 }

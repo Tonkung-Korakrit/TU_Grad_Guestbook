@@ -1,8 +1,10 @@
 import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 import { resolveEntryAuthorAvatarSeed } from "@/lib/avatarSeed";
+import { getEntryMediaItems } from "@/lib/mediaHelpers";
 import {
   MAX_RELATION_TAG_LENGTH,
   RELATION_TAGS,
+  type EventAnnouncement,
   type GuestbookEntry,
 } from "@/types/database";
 
@@ -14,12 +16,16 @@ export function toPublicGuestbookEntry(
 ): GuestbookEntry {
   const { client_fingerprint, id, ...rest } = row;
   return {
-    ...(rest as Omit<GuestbookEntry, "id" | "author_avatar_seed">),
+    ...(rest as Omit<
+      GuestbookEntry,
+      "id" | "author_avatar_seed" | "is_graduate_post"
+    >),
     id: String(id),
     author_avatar_seed: resolveEntryAuthorAvatarSeed(
       String(id),
       typeof client_fingerprint === "string" ? client_fingerprint : null
     ),
+    is_graduate_post: client_fingerprint === "admin",
   };
 }
 
@@ -59,6 +65,153 @@ export async function getActiveRelationTagsList(): Promise<string[]> {
   }
 }
 
+export interface GraduationRecapData {
+  totalEntries: number;
+  totalPhotos: number;
+  totalLikes: number;
+  totalReplies: number;
+  graduatePostsCount: number;
+  topLikedEntries: GuestbookEntry[];
+  tagBreakdown: { tag: string; count: number; percent: number }[];
+  latestEntries: GuestbookEntry[];
+}
+
+export async function getGraduationRecapData(): Promise<GraduationRecapData | null> {
+  if (!isSupabaseConfigured()) return null;
+  const supabase = getSupabaseClient();
+  if (!supabase) return null;
+
+  try {
+    const [entriesRes, repliesCountRes] = await Promise.all([
+      supabase
+        .from("guestbook_entries")
+        .select(ENTRY_SELECT_COLUMNS)
+        .eq("is_visible", true)
+        .order("created_at", { ascending: false })
+        .limit(500),
+      supabase
+        .from("guestbook_replies")
+        .select("id", { count: "exact", head: true }),
+    ]);
+
+    if (entriesRes.error) return null;
+
+    const allEntries = (entriesRes.data ?? []).map((row) =>
+      toPublicGuestbookEntry(row)
+    );
+    const totalEntries = allEntries.length;
+    const totalPhotos = allEntries.reduce(
+      (sum, entry) => sum + Math.max(1, getEntryMediaItems(entry).length),
+      0
+    );
+    const totalLikes = allEntries.reduce(
+      (sum, entry) => sum + (entry.likes_count || 0),
+      0
+    );
+    const totalReplies =
+      typeof repliesCountRes.count === "number" ? repliesCountRes.count : 0;
+    const graduatePostsCount = allEntries.filter(
+      (e) => e.is_graduate_post
+    ).length;
+
+    const tagCounts = new Map<string, number>();
+    for (const entry of allEntries) {
+      const label = (entry.relation_tag || "").trim() || "ไม่ระบุแท็ก";
+      tagCounts.set(label, (tagCounts.get(label) || 0) + 1);
+    }
+
+    const tagBreakdown = Array.from(tagCounts.entries())
+      .map(([tag, count]) => ({
+        tag,
+        count,
+        percent:
+          totalEntries > 0 ? Math.round((count / totalEntries) * 100) : 0,
+      }))
+      .sort((a, b) => b.count - a.count);
+
+    const topLikedEntries = [...allEntries]
+      .sort(
+        (a, b) =>
+          (b.likes_count || 0) - (a.likes_count || 0) ||
+          new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      )
+      .slice(0, 3);
+
+    const latestEntries = allEntries.slice(0, 4);
+
+    return {
+      totalEntries,
+      totalPhotos,
+      totalLikes,
+      totalReplies,
+      graduatePostsCount,
+      topLikedEntries,
+      tagBreakdown,
+      latestEntries,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function getEventAnnouncement(): Promise<EventAnnouncement | null> {
+  if (!isSupabaseConfigured()) return null;
+  const supabase = getSupabaseClient();
+  if (!supabase) return null;
+
+  try {
+    const { data, error } = await supabase
+      .from("guestbook_settings")
+      .select("value, updated_at")
+      .eq("key", "event_announcement")
+      .maybeSingle();
+
+    if (error || !data || !data.value || typeof data.value !== "object") {
+      return null;
+    }
+
+    const raw = data.value as Record<string, unknown>;
+    return {
+      is_active: Boolean(raw.is_active),
+      title: typeof raw.title === "string" ? raw.title : "",
+      message: typeof raw.message === "string" ? raw.message : "",
+      location: typeof raw.location === "string" ? raw.location : null,
+      time_label: typeof raw.time_label === "string" ? raw.time_label : null,
+      updated_at:
+        typeof data.updated_at === "string" ? data.updated_at : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function getVisibleEntriesByIds(
+  ids: string[]
+): Promise<GuestbookEntry[] | null> {
+  if (!isSupabaseConfigured()) return null;
+  const supabase = getSupabaseClient();
+  if (!supabase) return null;
+
+  const cleanIds = Array.from(
+    new Set(ids.map((id) => id.trim()).filter(Boolean))
+  ).slice(0, 50);
+  if (cleanIds.length === 0) return [];
+
+  try {
+    const { data, error } = await supabase
+      .from("guestbook_entries")
+      .select(ENTRY_SELECT_COLUMNS)
+      .in("id", cleanIds)
+      .eq("is_visible", true)
+      .order("created_at", { ascending: false });
+
+    if (error) return null;
+    return (data ?? []).map((row) => toPublicGuestbookEntry(row));
+  } catch {
+    return null;
+  }
+}
+
 export async function getSingleVisibleEntry(
   id: string
 ): Promise<GuestbookEntry | null> {
@@ -86,6 +239,7 @@ export async function getVisibleGuestbookPage(params?: {
   limit?: number;
   q?: string;
   tag?: string;
+  graduateOnly?: boolean;
 }): Promise<{ entries: GuestbookEntry[]; count?: number } | null> {
   if (!isSupabaseConfigured()) return null;
   const supabase = getSupabaseClient();
@@ -95,7 +249,11 @@ export async function getVisibleGuestbookPage(params?: {
   const limit = Math.min(24, Math.max(1, params?.limit ?? 12));
   const rawQuery = (params?.q || "").trim().slice(0, 80);
   const rawTag = (params?.tag || "").trim().slice(0, MAX_RELATION_TAG_LENGTH);
-  const isFiltered = Boolean(rawQuery) || (Boolean(rawTag) && rawTag !== "ALL");
+  const graduateOnly = Boolean(params?.graduateOnly);
+  const isFiltered =
+    graduateOnly ||
+    Boolean(rawQuery) ||
+    (Boolean(rawTag) && rawTag !== "ALL");
 
   try {
     let query = supabase
@@ -104,6 +262,10 @@ export async function getVisibleGuestbookPage(params?: {
         count: offset === 0 || isFiltered ? "exact" : undefined,
       })
       .eq("is_visible", true);
+
+    if (graduateOnly) {
+      query = query.eq("client_fingerprint", "admin");
+    }
 
     if (rawTag && rawTag !== "ALL") {
       if (rawTag === "Other") {

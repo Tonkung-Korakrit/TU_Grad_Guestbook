@@ -20,12 +20,16 @@ import {
   ChevronLeft,
   ChevronRight,
   Layers,
+  GraduationCap,
+  Clock,
 } from "lucide-react";
 import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 import {
   getClientFingerprint,
   getLikedEntryIds,
+  getMyEntryIds,
   getMyLatestEntryId,
+  removeMyEntryId,
   toggleLikedEntryId,
 } from "@/lib/clientFingerprint";
 import { enqueuePendingUpload, removePendingUpload } from "@/lib/offlineQueue";
@@ -52,6 +56,19 @@ import { formatSmartWrap } from "@/lib/smartWrap";
 
 const PAGE_SIZE = 12;
 const FEED_CACHE_KEY = "grad_guestbook_feed_cache_v1";
+const GRADUATE_DISPLAY_NAME =
+  process.env.NEXT_PUBLIC_GRADUATE_NAME || "เจ้าตัว";
+
+function isGraduateEntry(entry: GuestbookEntry): boolean {
+  return Boolean(entry.is_graduate_post || entry.client_fingerprint === "admin");
+}
+
+function sortByCreatedAtDesc(list: GuestbookEntry[]): GuestbookEntry[] {
+  return [...list].sort(
+    (a, b) =>
+      new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+  );
+}
 
 function prioritizeMyLatest(
   list: GuestbookEntry[],
@@ -118,6 +135,7 @@ export function PhotoGrid({
   );
   const [heroIndex, setHeroIndex] = useState(0);
   const [myLatestId, setMyLatestId] = useState<string | null>(null);
+  const [myEntryIds, setMyEntryIds] = useState<Set<string>>(new Set());
 
   const [loading, setLoading] = useState(initialEntries === null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -148,6 +166,7 @@ export function PhotoGrid({
   const [searchHasMore, setSearchHasMore] = useState(false);
   const [searchingDb, setSearchingDb] = useState(false);
   const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
+  const [graduateEntries, setGraduateEntries] = useState<GuestbookEntry[]>([]);
   const [totalServerCount, setTotalServerCount] = useState<number | null>(() =>
     typeof initialCount === "number" ? initialCount : null
   );
@@ -250,6 +269,35 @@ export function PhotoGrid({
       }
 
       try {
+        if (tag === "MY_POSTS") {
+          const ids = getMyEntryIds();
+          if (ids.length === 0) {
+            setSearchResults([]);
+            setSearchTotalCount(0);
+            setSearchHasMore(false);
+            return;
+          }
+          const res = await fetch(
+            `/api/entries?ids=${encodeURIComponent(ids.join(","))}`,
+            { signal }
+          );
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const payload = (await res.json()) as { entries?: GuestbookEntry[] };
+          const qLower = q.toLowerCase();
+          const filtered = (payload.entries || []).filter((entry) => {
+            if (!qLower) return true;
+            return (
+              entry.guest_name.toLowerCase().includes(qLower) ||
+              (entry.message || "").toLowerCase().includes(qLower) ||
+              (entry.relation_tag || "").toLowerCase().includes(qLower)
+            );
+          });
+          setSearchResults(filtered);
+          setSearchTotalCount(filtered.length);
+          setSearchHasMore(false);
+          return;
+        }
+
         const params = new URLSearchParams({
           offset: String(offset),
           limit: "24",
@@ -318,11 +366,29 @@ export function PhotoGrid({
   }, [showAllGrid, isGridFiltered, gridSearch, gridTagFilter, fetchDbSearch]);
 
   useEffect(() => {
+    if (!showAllGrid || !configured) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+
+    const controller = new AbortController();
+    fetch("/api/entries?graduate=1&limit=24", { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload: { entries?: GuestbookEntry[] } | null) => {
+        if (payload?.entries) {
+          setGraduateEntries(payload.entries);
+        }
+      })
+      .catch(() => null);
+
+    return () => controller.abort();
+  }, [showAllGrid, configured]);
+
+  useEffect(() => {
     const t = setTimeout(() => {
       getClientFingerprint();
       setLikedIds(getLikedEntryIds());
       const localLatestId = getMyLatestEntryId();
       setMyLatestId(localLatestId);
+      setMyEntryIds(new Set(getMyEntryIds()));
 
       if (hasSsrEntriesRef.current) {
         const ssrRows = entriesRef.current;
@@ -650,8 +716,13 @@ export function PhotoGrid({
           table: "guestbook_entries",
         },
         (payload) => {
-          const newEntry = payload.new as GuestbookEntry;
-          if (!newEntry.is_visible) return;
+          const rawNew = payload.new as GuestbookEntry;
+          if (!rawNew.is_visible) return;
+          const newEntry: GuestbookEntry = {
+            ...rawNew,
+            is_graduate_post:
+              rawNew.is_graduate_post ?? rawNew.client_fingerprint === "admin",
+          };
 
           const latestMine = getMyLatestEntryId();
           const currentViewingId =
@@ -675,6 +746,7 @@ export function PhotoGrid({
 
           if (latestMine === newEntry.id) {
             setMyLatestId(newEntry.id);
+            setMyEntryIds(new Set(getMyEntryIds()));
             setHeroIndex(0);
           } else {
             if (currentViewingId) {
@@ -702,7 +774,13 @@ export function PhotoGrid({
           table: "guestbook_entries",
         },
         (payload) => {
-          const updated = payload.new as GuestbookEntry;
+          const rawUpdated = payload.new as GuestbookEntry;
+          const updated: GuestbookEntry = {
+            ...rawUpdated,
+            is_graduate_post:
+              rawUpdated.is_graduate_post ??
+              rawUpdated.client_fingerprint === "admin",
+          };
           const existedBefore = entriesRef.current.some(
             (e) => e.id === updated.id
           );
@@ -725,6 +803,23 @@ export function PhotoGrid({
             }
             if (!exists) {
               return [updated, ...prev];
+            }
+            return prev.map((e) => (e.id === updated.id ? updated : e));
+          });
+          setGraduateEntries((prev) => {
+            const isGrad = isGraduateEntry(updated);
+            const exists = prev.some((e) => e.id === updated.id);
+            if (!updated.is_visible || !isGrad) {
+              return exists ? prev.filter((e) => e.id !== updated.id) : prev;
+            }
+            return exists
+              ? prev.map((e) => (e.id === updated.id ? updated : e))
+              : [updated, ...prev];
+          });
+          setSearchResults((prev) => {
+            if (!prev) return prev;
+            if (!updated.is_visible) {
+              return prev.filter((e) => e.id !== updated.id);
             }
             return prev.map((e) => (e.id === updated.id ? updated : e));
           });
@@ -755,6 +850,17 @@ export function PhotoGrid({
               ? prev.filter((e) => e.id !== deletedId)
               : prev
           );
+          setGraduateEntries((prev) =>
+            prev.some((e) => e.id === deletedId)
+              ? prev.filter((e) => e.id !== deletedId)
+              : prev
+          );
+          setSearchResults((prev) =>
+            prev ? prev.filter((e) => e.id !== deletedId) : prev
+          );
+          removeMyEntryId(deletedId);
+          setMyEntryIds(new Set(getMyEntryIds()));
+          setMyLatestId(getMyLatestEntryId());
           setModalEntry((cur) => (cur?.id === deletedId ? null : cur));
         }
       )
@@ -784,7 +890,11 @@ export function PhotoGrid({
     const knownFilterTags = filterTags.filter((t) => t !== "Other");
     return entries.filter((entry) => {
       if (gridTagFilter !== "ALL") {
-        if (gridTagFilter === "Other") {
+        if (gridTagFilter === "MY_POSTS") {
+          if (entry.id !== myLatestId && !myEntryIds.has(entry.id)) {
+            return false;
+          }
+        } else if (gridTagFilter === "Other") {
           const isKnown = knownFilterTags.includes(entry.relation_tag || "");
           if (entry.relation_tag !== "Other" && isKnown) return false;
           if (!entry.relation_tag) return false;
@@ -799,7 +909,7 @@ export function PhotoGrid({
         (entry.relation_tag || "").toLowerCase().includes(q)
       );
     });
-  }, [entries, filterTags, gridSearch, gridTagFilter]);
+  }, [entries, filterTags, gridSearch, gridTagFilter, myEntryIds, myLatestId]);
 
   // Seamless infinite loop auto-drift for bottom friendship strip ONLY
   useEffect(() => {
@@ -1195,7 +1305,8 @@ export function PhotoGrid({
   const current = entries[safeHeroIndex];
   const currentMedia = getEntryMediaItems(current);
   const isCurrentLiked = likedIds.has(current.id);
-  const isCurrentMine = current.id === myLatestId;
+  const isCurrentMine =
+    current.id === myLatestId || myEntryIds.has(current.id);
 
   const renderFriendshipCard = (
     entry: GuestbookEntry,
@@ -1204,7 +1315,7 @@ export function PhotoGrid({
     indexInLoop: number
   ) => {
     const isHero = originalIndex === safeHeroIndex;
-    const isMine = entry.id === myLatestId;
+    const isMine = entry.id === myLatestId || myEntryIds.has(entry.id);
     const tiltClass = indexInLoop % 2 === 0 ? "-rotate-1" : "rotate-1";
 
     return (
@@ -1491,7 +1602,7 @@ export function PhotoGrid({
           >
             {entries.map((entry, idx) => {
               const isHero = idx === safeHeroIndex;
-              const isMine = entry.id === myLatestId;
+              const isMine = entry.id === myLatestId || myEntryIds.has(entry.id);
               return (
                 <button
                   key={`desktop-grid-${entry.id}`}
@@ -1674,7 +1785,11 @@ export function PhotoGrid({
                 />
               </div>
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                {["ALL", ...filterTags].map((tag) => {
+                {[
+                  "ALL",
+                  ...(myEntryIds.size > 0 ? ["MY_POSTS"] : []),
+                  ...filterTags,
+                ].map((tag) => {
                   const active = gridTagFilter === tag;
                   return (
                     <button
@@ -1687,7 +1802,11 @@ export function PhotoGrid({
                           : "bg-[#0d131f] border-slate-800 text-slate-400 hover:border-slate-700"
                       }`}
                     >
-                      {tag === "ALL" ? "ทั้งหมด" : tag}
+                      {tag === "ALL"
+                        ? "ทั้งหมด"
+                        : tag === "MY_POSTS"
+                        ? `ของฉัน (${myEntryIds.size})`
+                        : tag}
                     </button>
                   );
                 })}
@@ -1735,116 +1854,166 @@ export function PhotoGrid({
                   );
                 }
 
-                return (
-                  <>
-                    <div className="columns-2 sm:columns-3 md:columns-4 gap-3 sm:gap-4 p-0.5">
-                      {displayGridEntries.map((entry) => {
-                        const existingIdx = entries.findIndex(
-                          (e) => e.id === entry.id
-                        );
-                        const isActiveHero = existingIdx === safeHeroIndex;
-                        const isMine = entry.id === myLatestId;
-                        const isLiked = likedIds.has(entry.id);
-                        const mediaCount = getEntryMediaItems(entry).length;
+                const graduateMap = new Map<string, GuestbookEntry>();
+                if (!isGridFiltered) {
+                  for (const item of graduateEntries) {
+                    graduateMap.set(item.id, item);
+                  }
+                }
+                for (const item of displayGridEntries) {
+                  if (isGraduateEntry(item)) {
+                    graduateMap.set(item.id, item);
+                  }
+                }
 
-                        return (
-                          <button
-                            key={entry.id}
-                            type="button"
-                            onClick={() => {
-                              if (existingIdx !== -1) {
-                                selectPhotoByIndex(existingIdx);
-                              } else {
-                                setEntries((prev) => [entry, ...prev]);
-                                selectPhotoByIndex(0);
-                              }
-                              setShowAllGrid(false);
-                            }}
-                            className={`group w-full break-inside-avoid mb-3 sm:mb-4 block text-left rounded-2xl overflow-hidden bg-[#111928] border-t border-white/15 shadow-[0_14px_34px_rgba(0,0,0,0.8)] transition-all duration-200 hover:-translate-y-0.5 ${
-                              isActiveHero
-                                ? "ring-2 ring-emerald-400 shadow-[0_14px_36px_rgba(16,185,129,0.22)]"
-                                : "ring-1 ring-white/[0.08] hover:ring-white/25"
+                const graduateList = sortByCreatedAtDesc(
+                  Array.from(graduateMap.values())
+                );
+                const otherList = sortByCreatedAtDesc(
+                  displayGridEntries.filter((e) => !isGraduateEntry(e))
+                );
+
+                const renderGridCard = (entry: GuestbookEntry) => {
+                  const existingIdx = entries.findIndex(
+                    (e) => e.id === entry.id
+                  );
+                  const isActiveHero = existingIdx === safeHeroIndex;
+                  const isMine =
+                    entry.id === myLatestId || myEntryIds.has(entry.id);
+                  const isLiked = likedIds.has(entry.id);
+                  const mediaCount = getEntryMediaItems(entry).length;
+
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      onClick={() => {
+                        if (existingIdx !== -1) {
+                          selectPhotoByIndex(existingIdx);
+                        } else {
+                          setEntries((prev) => [entry, ...prev]);
+                          selectPhotoByIndex(0);
+                        }
+                        setShowAllGrid(false);
+                      }}
+                      className={`group w-full break-inside-avoid mb-3 sm:mb-4 block text-left rounded-2xl overflow-hidden bg-[#111928] border-t border-white/15 shadow-[0_14px_34px_rgba(0,0,0,0.8)] transition-all duration-200 hover:-translate-y-0.5 ${
+                        isActiveHero
+                          ? "ring-2 ring-emerald-400 shadow-[0_14px_36px_rgba(16,185,129,0.22)]"
+                          : "ring-1 ring-white/[0.08] hover:ring-white/25"
+                      }`}
+                    >
+                      {/* Uncropped natural-aspect photo */}
+                      <div className="relative w-full bg-[#05070c] overflow-hidden">
+                        <SafeImage
+                          src={entry.thumb_image_url}
+                          alt={entry.guest_name}
+                          loading="lazy"
+                          decoding="async"
+                          className="block w-full h-auto group-hover:scale-[1.03] transition-transform duration-300"
+                        />
+
+                        {isMine && (
+                          <span className="absolute top-2 left-2 rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-semibold text-slate-950 shadow">
+                            ของคุณ
+                          </span>
+                        )}
+
+                        {mediaCount > 1 && (
+                          <span className="absolute top-2 right-2 inline-flex items-center gap-1 rounded-full bg-black/55 backdrop-blur-md ring-1 ring-white/20 px-2 py-0.5 font-mono text-[10px] font-medium text-white shadow">
+                            <Layers className="w-3 h-3 text-emerald-300" />
+                            <span>{mediaCount}</span>
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Compact card footer below image (never covers faces) */}
+                      <div className="px-2.5 py-2 space-y-1 bg-[#0d1422]">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <AnimalAvatar
+                              seed={entry.author_avatar_seed || entry.id}
+                              alt={entry.guest_name}
+                              className="w-5 h-5"
+                            />
+                            <span className="text-xs font-semibold text-white truncate">
+                              {entry.guest_name}
+                            </span>
+                          </div>
+
+                          <span
+                            className={`inline-flex items-center gap-1 font-mono text-[10px] shrink-0 ${
+                              isLiked ? "text-rose-400" : "text-slate-400"
                             }`}
                           >
-                            {/* Uncropped natural-aspect photo */}
-                            <div className="relative w-full bg-[#05070c] overflow-hidden">
-                              <SafeImage
-                                src={entry.thumb_image_url}
-                                alt={entry.guest_name}
-                                loading="lazy"
-                                decoding="async"
-                                className="block w-full h-auto group-hover:scale-[1.03] transition-transform duration-300"
-                              />
+                            <Heart
+                              className={`w-3 h-3 ${
+                                isLiked ? "fill-rose-400 text-rose-400" : ""
+                              }`}
+                            />
+                            {entry.likes_count}
+                          </span>
+                        </div>
 
-                              {isMine && (
-                                <span className="absolute top-2 left-2 rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-semibold text-slate-950 shadow">
-                                  ของคุณ
-                                </span>
-                              )}
+                        {(entry.relation_tag || entry.message) && (
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {entry.relation_tag && (
+                              <span
+                                className={`shrink-0 max-w-[100px] truncate rounded-full px-1.5 py-0.5 font-mono text-[9px] ${getRelationBadgeColorClass(
+                                  entry.relation_tag
+                                )}`}
+                              >
+                                {formatRelationTagDisplay(entry.relation_tag)}
+                              </span>
+                            )}
+                            {entry.message && (
+                              <span className="min-w-0 truncate text-[11px] text-slate-400">
+                                {formatSmartWrap(entry.message)}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                };
 
-                              {mediaCount > 1 && (
-                                <span className="absolute top-2 right-2 inline-flex items-center gap-1 rounded-full bg-black/55 backdrop-blur-md ring-1 ring-white/20 px-2 py-0.5 font-mono text-[10px] font-medium text-white shadow">
-                                  <Layers className="w-3 h-3 text-emerald-300" />
-                                  <span>{mediaCount}</span>
-                                </span>
-                              )}
+                return (
+                  <>
+                    {graduateList.length > 0 && (
+                      <section className="space-y-3">
+                        <div className="flex items-center justify-between px-0.5">
+                          <div className="inline-flex items-center gap-2 text-xs font-semibold text-amber-300">
+                            <GraduationCap className="w-4 h-4 shrink-0" />
+                            <span>ภาพจาก {GRADUATE_DISPLAY_NAME}</span>
+                            <span className="rounded-full bg-amber-400/15 px-2 py-0.5 font-mono text-[10px] text-amber-200">
+                              {graduateList.length}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="columns-2 sm:columns-3 md:columns-4 gap-3 sm:gap-4 p-0.5">
+                          {graduateList.map(renderGridCard)}
+                        </div>
+                      </section>
+                    )}
+
+                    {otherList.length > 0 && (
+                      <section className="space-y-3">
+                        {graduateList.length > 0 && (
+                          <div className="flex items-center justify-between px-0.5 pt-2 border-t border-slate-800/70">
+                            <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-300">
+                              <Clock className="w-3.5 h-3.5 shrink-0" />
+                              <span>ภาพอวยพรล่าสุด</span>
+                              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] text-emerald-200">
+                                {otherList.length}
+                              </span>
                             </div>
-
-                            {/* Compact card footer below image (never covers faces) */}
-                            <div className="px-2.5 py-2 space-y-1 bg-[#0d1422]">
-                              <div className="flex items-center justify-between gap-1.5">
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  <AnimalAvatar
-                                    seed={entry.author_avatar_seed || entry.id}
-                                    alt={entry.guest_name}
-                                    className="w-5 h-5"
-                                  />
-                                  <span className="text-xs font-semibold text-white truncate">
-                                    {entry.guest_name}
-                                  </span>
-                                </div>
-
-                                <span
-                                  className={`inline-flex items-center gap-1 font-mono text-[10px] shrink-0 ${
-                                    isLiked ? "text-rose-400" : "text-slate-400"
-                                  }`}
-                                >
-                                  <Heart
-                                    className={`w-3 h-3 ${
-                                      isLiked
-                                        ? "fill-rose-400 text-rose-400"
-                                        : ""
-                                    }`}
-                                  />
-                                  {entry.likes_count}
-                                </span>
-                              </div>
-
-                              {(entry.relation_tag || entry.message) && (
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  {entry.relation_tag && (
-                                    <span
-                                      className={`shrink-0 max-w-[100px] truncate rounded-full px-1.5 py-0.5 font-mono text-[9px] ${getRelationBadgeColorClass(
-                                        entry.relation_tag
-                                      )}`}
-                                    >
-                                      {formatRelationTagDisplay(
-                                        entry.relation_tag
-                                      )}
-                                    </span>
-                                  )}
-                                  {entry.message && (
-                                    <span className="min-w-0 truncate text-[11px] text-slate-400">
-                                      {formatSmartWrap(entry.message)}
-                                    </span>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
+                          </div>
+                        )}
+                        <div className="columns-2 sm:columns-3 md:columns-4 gap-3 sm:gap-4 p-0.5">
+                          {otherList.map(renderGridCard)}
+                        </div>
+                      </section>
+                    )}
 
                     {gridCanLoadMore && (
                       <div

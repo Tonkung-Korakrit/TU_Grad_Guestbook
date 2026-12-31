@@ -6,6 +6,7 @@ import { createUploadToken } from "@/lib/uploadToken";
 import {
   ENTRY_SELECT_COLUMNS,
   getSingleVisibleEntry,
+  getVisibleEntriesByIds,
   getVisibleGuestbookPage,
   toPublicGuestbookEntry,
 } from "@/lib/guestbookQueries";
@@ -44,6 +45,28 @@ export async function GET(req: NextRequest) {
 
   const { searchParams } = new URL(req.url);
   const singleId = searchParams.get("id");
+  const idsParam = searchParams.get("ids");
+
+  if (idsParam !== null) {
+    const UUID_RE =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const parsedIds = idsParam
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => UUID_RE.test(s))
+      .slice(0, 50);
+    const list = await getVisibleEntriesByIds(parsedIds);
+    if (!list) {
+      return NextResponse.json(
+        { error: "Failed to load entries." },
+        { status: 500 }
+      );
+    }
+    return NextResponse.json(
+      { entries: list, count: list.length },
+      { headers: { "Cache-Control": "no-store" } }
+    );
+  }
 
   if (singleId) {
     const entry = await getSingleVisibleEntry(singleId);
@@ -70,13 +93,18 @@ export async function GET(req: NextRequest) {
   const rawTag = (searchParams.get("tag") || "")
     .trim()
     .slice(0, MAX_RELATION_TAG_LENGTH);
-  const isFiltered = Boolean(rawQuery) || (Boolean(rawTag) && rawTag !== "ALL");
+  const graduateOnly = searchParams.get("graduate") === "1";
+  const isFiltered =
+    graduateOnly ||
+    Boolean(rawQuery) ||
+    (Boolean(rawTag) && rawTag !== "ALL");
 
   const page = await getVisibleGuestbookPage({
     offset,
     limit,
     q: rawQuery,
     tag: rawTag,
+    graduateOnly,
   });
 
   if (!page) {
