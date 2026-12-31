@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -20,10 +20,18 @@ import {
   Layers,
   Heart,
   SearchSparkles,
+  GraduationCap,
+  Megaphone,
+  Camera,
+  ImagePlus,
+  BookOpen,
+  BarChart3,
 } from "lucide-react";
 import {
   CustomRelationTag,
+  EventAnnouncement,
   GuestbookEntry,
+  GuestbookMediaItem,
   MAX_GUEST_NAME_LENGTH,
   MAX_MESSAGE_LENGTH,
   MAX_RELATION_TAG_LENGTH,
@@ -33,6 +41,7 @@ import { SafeImage, FALLBACK_IMAGE_SRC } from "@/components/ui/SafeImage";
 import { AnimalAvatar } from "@/components/ui/AnimalAvatar";
 import { RelationDropdown } from "@/components/ui/RelationDropdown";
 import { PhotoModal, formatThaiDateTime } from "@/components/gallery/PhotoModal";
+import { InAppCameraModal } from "@/components/camera/InAppCameraModal";
 import {
   AdminDashboardSkeleton,
   AdminSessionSkeleton,
@@ -52,6 +61,11 @@ import {
 } from "@/lib/relationHelpers";
 import { formatSmartWrap } from "@/lib/smartWrap";
 import { buildZipBlob, type ZipEntryInput } from "@/lib/zipBuilder";
+import {
+  buildOfflineMemoryBookHtml,
+  type MemoryBookEntryInput,
+  type MemoryBookReplyInput,
+} from "@/lib/memoryBookHtml";
 
 type FilterMode = "all" | "visible" | "hidden";
 
@@ -65,7 +79,9 @@ export default function AdminPage() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState<"toggle" | "delete" | null>(null);
+  const [busyAction, setBusyAction] = useState<
+    "toggle" | "graduate" | "delete" | null
+  >(null);
 
   const [filterMode, setFilterMode] = useState<FilterMode>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -80,14 +96,29 @@ export default function AdminPage() {
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
-  // Create modal state
+  // Create modal state (supports album up to 5 photos)
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createName, setCreateName] = useState("");
   const [createTag, setCreateTag] = useState<string>(RELATION_TAGS[0]);
   const [createMessage, setCreateMessage] = useState("");
-  const [createFile, setCreateFile] = useState<File | null>(null);
+  const [createFiles, setCreateFiles] = useState<File[]>([]);
+  const [createProgress, setCreateProgress] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [showCreateCameraModal, setShowCreateCameraModal] = useState(false);
+  const createGalleryInputRef = useRef<HTMLInputElement>(null);
+  const createCameraInputRef = useRef<HTMLInputElement>(null);
+
+  // Announcement / Pinned meetup card modal state
+  const [showAnnouncementModal, setShowAnnouncementModal] = useState(false);
+  const [announcementActive, setAnnouncementActive] = useState(false);
+  const [announcementTitle, setAnnouncementTitle] = useState("");
+  const [announcementMessage, setAnnouncementMessage] = useState("");
+  const [announcementLocation, setAnnouncementLocation] = useState("");
+  const [announcementTime, setAnnouncementTime] = useState("");
+  const [announcementBusy, setAnnouncementBusy] = useState(false);
+  const [announcementError, setAnnouncementError] = useState<string | null>(null);
+  const [announcementSavedMsg, setAnnouncementSavedMsg] = useState<string | null>(null);
 
   // Relation Tags management modal state
   const [showTagsModal, setShowTagsModal] = useState(false);
@@ -302,6 +333,109 @@ export default function AdminPage() {
     }
   };
 
+  const handleToggleGraduatePost = async (entry: GuestbookEntry) => {
+    setBusyId(entry.id);
+    setBusyAction("graduate");
+    const nextState = !(
+      entry.is_graduate_post || entry.client_fingerprint === "admin"
+    );
+    try {
+      const res = await fetch("/api/admin/moderate", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          id: entry.id,
+          is_graduate_post: nextState,
+        }),
+      });
+      if (res.status === 401) {
+        setAuthenticated(false);
+        setErrorMsg("เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่");
+        return;
+      }
+      if (res.ok) {
+        const { entry: updated } = await res.json();
+        setEntries((prev) =>
+          prev.map((e) => (e.id === updated.id ? updated : e))
+        );
+      }
+    } finally {
+      setBusyId(null);
+      setBusyAction(null);
+    }
+  };
+
+  const fetchAnnouncement = async () => {
+    setAnnouncementError(null);
+    setAnnouncementSavedMsg(null);
+    try {
+      const res = await fetch("/api/admin/announcement");
+      if (res.status === 401) {
+        setAuthenticated(false);
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        announcement?: EventAnnouncement | null;
+        error?: string;
+        missingTable?: boolean;
+      };
+      if (!res.ok) {
+        setAnnouncementError(
+          data.missingTable
+            ? "ยังไม่ได้สร้างตาราง guestbook_settings ใน Supabase (รัน SQL ใน schema.sql ก่อน)"
+            : data.error || "โหลดประกาศไม่สำเร็จ"
+        );
+        return;
+      }
+      if (data.announcement) {
+        setAnnouncementActive(data.announcement.is_active);
+        setAnnouncementTitle(data.announcement.title);
+        setAnnouncementMessage(data.announcement.message);
+        setAnnouncementLocation(data.announcement.location || "");
+        setAnnouncementTime(data.announcement.time_label || "");
+      }
+    } catch {
+      setAnnouncementError("ไม่สามารถเชื่อมต่อเพื่อโหลดประกาศได้");
+    }
+  };
+
+  const handleSaveAnnouncement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAnnouncementBusy(true);
+    setAnnouncementError(null);
+    setAnnouncementSavedMsg(null);
+    try {
+      const res = await fetch("/api/admin/announcement", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          is_active: announcementActive,
+          title: announcementTitle,
+          message: announcementMessage,
+          location: announcementLocation || null,
+          time_label: announcementTime || null,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        missingTable?: boolean;
+      };
+      if (!res.ok) {
+        setAnnouncementError(
+          data.missingTable
+            ? "ยังไม่ได้สร้างตาราง guestbook_settings ใน Supabase (รัน SQL ใน schema.sql ก่อน)"
+            : data.error || "บันทึกประกาศไม่สำเร็จ"
+        );
+        return;
+      }
+      setAnnouncementSavedMsg("บันทึกประกาศเรียบร้อยแล้ว");
+    } finally {
+      setAnnouncementBusy(false);
+    }
+  };
+
   const openEditModal = (entry: GuestbookEntry) => {
     setEditingEntry(entry);
     setEditName(entry.guest_name);
@@ -354,6 +488,7 @@ export default function AdminPage() {
   const handleCreateEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateError(null);
+    setCreateProgress(null);
     if (!createName.trim()) {
       setCreateError("กรุณากรอกชื่อผู้ส่ง");
       return;
@@ -361,13 +496,17 @@ export default function AdminPage() {
 
     setCreating(true);
     try {
-      let thumbUrl = FALLBACK_IMAGE_SRC;
-      let thumbKey = "local-fallback";
-      let originalUrl: string | null = null;
-      let originalKey: string | null = null;
+      const mediaItems: GuestbookMediaItem[] = [];
+      const filesToUpload = createFiles.slice(0, 5);
 
-      if (createFile) {
-        const dual = await processDualImage(createFile);
+      for (let i = 0; i < filesToUpload.length; i++) {
+        const file = filesToUpload[i];
+        setCreateProgress(
+          filesToUpload.length > 1
+            ? `กำลังอัปโหลดรูป ${i + 1}/${filesToUpload.length}...`
+            : "กำลังประมวลผลและอัปโหลดรูป..."
+        );
+        const dual = await processDualImage(file);
         const presignThumb = await fetch("/api/presign", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -386,9 +525,9 @@ export default function AdminPage() {
           dual.thumbnail,
           dual.thumbnail.type || "image/webp"
         );
-        thumbUrl = thumbData.publicUrl;
-        thumbKey = thumbData.storageKey;
 
+        let originalUrl: string | null = null;
+        let originalKey: string | null = null;
         const presignOrig = await fetch("/api/presign", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -408,8 +547,16 @@ export default function AdminPage() {
           originalUrl = origData.publicUrl;
           originalKey = origData.storageKey;
         }
+
+        mediaItems.push({
+          thumb_image_url: thumbData.publicUrl,
+          thumb_storage_key: thumbData.storageKey,
+          original_image_url: originalUrl,
+          original_storage_key: originalKey,
+        });
       }
 
+      setCreateProgress("กำลังบันทึกข้อมูล...");
       const res = await fetch("/api/admin/moderate", {
         method: "POST",
         headers: {
@@ -419,10 +566,13 @@ export default function AdminPage() {
           guest_name: createName.trim(),
           relation_tag: createTag || null,
           message: createMessage.trim() || null,
-          thumb_image_url: thumbUrl,
-          thumb_storage_key: thumbKey,
-          original_image_url: originalUrl,
-          original_storage_key: originalKey,
+          media_items: mediaItems,
+          thumb_image_url:
+            mediaItems[0]?.thumb_image_url || FALLBACK_IMAGE_SRC,
+          thumb_storage_key:
+            mediaItems[0]?.thumb_storage_key || "local-fallback",
+          original_image_url: mediaItems[0]?.original_image_url || null,
+          original_storage_key: mediaItems[0]?.original_storage_key || null,
           is_visible: true,
         }),
       });
@@ -437,13 +587,15 @@ export default function AdminPage() {
       setShowCreateModal(false);
       setCreateName("");
       setCreateMessage("");
-      setCreateFile(null);
+      setCreateFiles([]);
+      setCreateProgress(null);
     } catch (err) {
       setCreateError(
         err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการสร้างรายการ"
       );
     } finally {
       setCreating(false);
+      setCreateProgress(null);
     }
   };
 
@@ -536,6 +688,109 @@ export default function AdminPage() {
       await triggerDownload(
         zipBlob,
         `grad-guestbook-${new Date().toISOString().slice(0, 10)}.zip`
+      );
+    } finally {
+      setExportProgress(null);
+    }
+  };
+
+  const handleExportMemoryBook = async () => {
+    if (entries.length === 0 || exportProgress) return;
+    const targetList = filteredEntries.length > 0 ? filteredEntries : entries;
+    setExportProgress(`0/${targetList.length}`);
+
+    try {
+      let repliesByEntry: Record<string, MemoryBookReplyInput[]> = {};
+      try {
+        const repliesRes = await fetch("/api/admin/memory-book");
+        if (repliesRes.ok) {
+          const payload = (await repliesRes.json()) as {
+            repliesByEntry?: Record<string, MemoryBookReplyInput[]>;
+          };
+          repliesByEntry = payload.repliesByEntry || {};
+        }
+      } catch {
+        // continue without replies if request fails
+      }
+
+      const zipItems: ZipEntryInput[] = [];
+      const bookEntries: MemoryBookEntryInput[] = [];
+
+      for (let i = 0; i < targetList.length; i++) {
+        const entry = targetList[i];
+        setExportProgress(`${i + 1}/${targetList.length}`);
+        const mediaList = getEntryMediaItems(entry);
+        const safeName =
+          entry.guest_name.replace(/[^a-zA-Z0-9ก-๙_-]/g, "_") || "guest";
+        const num = String(i + 1).padStart(3, "0");
+        const localPhotoPaths: string[] = [];
+
+        for (let m = 0; m < mediaList.length; m++) {
+          const media = mediaList[m];
+          const sourceUrl = media.original_image_url || media.thumb_image_url;
+          if (!sourceUrl) continue;
+
+          const fetchUrl = sourceUrl.startsWith("/")
+            ? sourceUrl
+            : `/api/download?url=${encodeURIComponent(sourceUrl)}&name=photo.jpg`;
+
+          try {
+            const res = await fetch(fetchUrl);
+            if (!res.ok) continue;
+            const buf = await res.arrayBuffer();
+            const contentType = res.headers.get("content-type") || "";
+            const ext = contentType.includes("webp")
+              ? "webp"
+              : contentType.includes("png")
+              ? "png"
+              : "jpg";
+            const partSuffix = mediaList.length > 1 ? `-p${m + 1}` : "";
+            const relPath = `photos/${num}-${safeName}-${entry.id.slice(0, 6)}${partSuffix}.${ext}`;
+            zipItems.push({
+              filename: relPath,
+              data: new Uint8Array(buf),
+            });
+            localPhotoPaths.push(`./${relPath}`);
+          } catch {
+            // skip failed image
+          }
+        }
+
+        bookEntries.push({
+          id: entry.id,
+          guest_name: entry.guest_name,
+          relation_tag: entry.relation_tag,
+          message: entry.message,
+          likes_count: entry.likes_count,
+          is_graduate_post:
+            entry.is_graduate_post || entry.client_fingerprint === "admin",
+          created_at: entry.created_at,
+          localPhotoPaths,
+          replies: repliesByEntry[entry.id] || [],
+        });
+      }
+
+      const graduateName =
+        process.env.NEXT_PUBLIC_GRADUATE_NAME || "CS Graduate";
+      const eventTitle =
+        process.env.NEXT_PUBLIC_EVENT_TITLE ||
+        "Graduation Interactive Guestbook";
+
+      const html = buildOfflineMemoryBookHtml({
+        graduateName,
+        eventTitle,
+        entries: bookEntries,
+      });
+
+      zipItems.unshift({
+        filename: "index.html",
+        data: new TextEncoder().encode(html),
+      });
+
+      const zipBlob = buildZipBlob(zipItems);
+      await triggerDownload(
+        zipBlob,
+        `grad-memory-book-${new Date().toISOString().slice(0, 10)}.zip`
       );
     } finally {
       setExportProgress(null);
@@ -735,6 +990,16 @@ export default function AdminPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     onClick={() => {
+                      setShowAnnouncementModal(true);
+                      void fetchAnnouncement();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-white/10 hover:border-emerald-400/50 bg-[#090d16] px-3.5 py-2 text-xs text-emerald-300 transition"
+                  >
+                    <Megaphone className="w-3.5 h-3.5" />
+                    ประกาศนัดเจอ
+                  </button>
+                  <button
+                    onClick={() => {
                       setTagError(null);
                       setShowTagsModal(true);
                       void fetchCustomTags();
@@ -743,6 +1008,19 @@ export default function AdminPage() {
                   >
                     <Tag className="w-3.5 h-3.5" />
                     แท็กความสัมพันธ์
+                  </button>
+                  <button
+                    onClick={() => void handleExportMemoryBook()}
+                    disabled={Boolean(exportProgress) || entries.length === 0}
+                    title="Export Offline Memory Book (HTML + รูปภาพ + พิมพ์เป็น PDF)"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-white/10 hover:border-emerald-400/50 bg-[#090d16] px-3.5 py-2 text-xs text-emerald-300 transition disabled:opacity-50"
+                  >
+                    {exportProgress ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <BookOpen className="w-3.5 h-3.5" />
+                    )}
+                    {exportProgress ? `กำลังโหลด ${exportProgress}` : "Memory Book"}
                   </button>
                   <button
                     onClick={() => void handleExportZip()}
@@ -756,6 +1034,13 @@ export default function AdminPage() {
                     )}
                     {exportProgress ? `กำลังโหลด ${exportProgress}` : "Export ZIP"}
                   </button>
+                  <Link
+                    href="/recap"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-white/10 hover:border-amber-400/50 bg-[#090d16] px-3.5 py-2 text-xs text-amber-300 transition"
+                  >
+                    <BarChart3 className="w-3.5 h-3.5" />
+                    สรุปความทรงจำ
+                  </Link>
                   <button
                     disabled={loading}
                     onClick={() => void fetchEntries(0, false)}
@@ -855,15 +1140,27 @@ export default function AdminPage() {
                           </div>
                         </div>
 
-                        <span
-                          className={`shrink-0 font-mono text-[10px] px-2 py-0.5 rounded-full border ${
-                            entry.is_visible
-                              ? "text-emerald-300 border-emerald-500/35 bg-emerald-500/15"
-                              : "text-amber-300 border-amber-500/40 bg-amber-500/15"
-                          }`}
-                        >
-                          {entry.is_visible ? "แสดง" : "ซ่อน"}
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {(entry.is_graduate_post ||
+                            entry.client_fingerprint === "admin") && (
+                            <span
+                              title="ภาพจากเจ้าตัว"
+                              className="inline-flex items-center gap-1 font-mono text-[10px] px-2 py-0.5 rounded-full border border-amber-400/40 bg-amber-400/15 text-amber-300"
+                            >
+                              <GraduationCap className="w-3 h-3" />
+                              เจ้าตัว
+                            </span>
+                          )}
+                          <span
+                            className={`font-mono text-[10px] px-2 py-0.5 rounded-full border ${
+                              entry.is_visible
+                                ? "text-emerald-300 border-emerald-500/35 bg-emerald-500/15"
+                                : "text-amber-300 border-amber-500/40 bg-amber-500/15"
+                            }`}
+                          >
+                            {entry.is_visible ? "แสดง" : "ซ่อน"}
+                          </span>
+                        </div>
                       </div>
 
                       {/* Image Area (click to inspect album & reply as Graduate) */}
@@ -910,7 +1207,7 @@ export default function AdminPage() {
                           </p>
                         )}
 
-                        <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-white/[0.06]">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-2 border-t border-white/[0.06]">
                           <button
                             disabled={busyId === entry.id}
                             onClick={() => openEditModal(entry)}
@@ -918,6 +1215,25 @@ export default function AdminPage() {
                           >
                             <Pencil className="w-3.5 h-3.5" />
                             แก้ไข
+                          </button>
+                          <button
+                            disabled={busyId === entry.id}
+                            onClick={() => void handleToggleGraduatePost(entry)}
+                            title="สลับสถานะภาพจากเจ้าตัว (ขึ้นส่วนแรกของหน้าดูทั้งหมด)"
+                            className={`flex items-center justify-center gap-1 rounded-xl border py-2 text-xs transition disabled:opacity-50 ${
+                              entry.is_graduate_post ||
+                              entry.client_fingerprint === "admin"
+                                ? "border-amber-400/45 bg-amber-400/15 text-amber-300 hover:bg-amber-400/25"
+                                : "border-white/10 bg-[#090d16] text-slate-300 hover:border-amber-400/40"
+                            }`}
+                          >
+                            {busyId === entry.id &&
+                            busyAction === "graduate" ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300" />
+                            ) : (
+                              <GraduationCap className="w-3.5 h-3.5" />
+                            )}
+                            เจ้าตัว
                           </button>
                           <button
                             disabled={busyId === entry.id}
@@ -1106,15 +1422,91 @@ export default function AdminPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-200 mb-1.5">
-                รูปภาพ (ไม่บังคับ — ใช้ภาพเริ่มต้นหากไม่เลือก)
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-semibold text-slate-200">
+                  รูปภาพ (เลือกได้สูงสุด 5 รูปเป็นอัลบั้ม — ไม่บังคับ)
+                </label>
+                {createFiles.length > 0 && (
+                  <span className="font-mono text-[11px] text-emerald-300">
+                    {createFiles.length}/5
+                  </span>
+                )}
+              </div>
               <input
+                ref={createGalleryInputRef}
                 type="file"
                 accept="image/*"
-                onChange={(e) => setCreateFile(e.target.files?.[0] || null)}
-                className="w-full text-xs text-slate-300 file:mr-3 file:rounded-full file:border file:border-white/10 file:bg-[#090d16] file:px-3.5 file:py-1.5 file:text-xs file:text-slate-200 hover:file:border-emerald-400/50"
+                multiple
+                disabled={creating}
+                onChange={(e) => {
+                  const picked = Array.from(e.target.files || []);
+                  if (picked.length === 0) return;
+                  setCreateFiles((prev) => [...prev, ...picked].slice(0, 5));
+                  e.target.value = "";
+                }}
+                className="hidden"
               />
+              <input
+                ref={createCameraInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                disabled={creating}
+                onChange={(e) => {
+                  const picked = Array.from(e.target.files || []);
+                  if (picked.length === 0) return;
+                  setCreateFiles((prev) => [...prev, ...picked].slice(0, 5));
+                  e.target.value = "";
+                }}
+                className="hidden"
+              />
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={creating || createFiles.length >= 5}
+                  onClick={() => setShowCreateCameraModal(true)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 py-2.5 px-3 text-xs font-medium text-emerald-300 transition disabled:opacity-50"
+                >
+                  <Camera className="w-4 h-4 shrink-0" />
+                  <span>เปิดกล้องถ่ายรูป</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={creating || createFiles.length >= 5}
+                  onClick={() => createGalleryInputRef.current?.click()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-[#090d16] hover:border-emerald-400/50 py-2.5 px-3 text-xs font-medium text-slate-200 transition disabled:opacity-50"
+                >
+                  <ImagePlus className="w-4 h-4 shrink-0 text-cyan-300" />
+                  <span>เลือกจากคลัง</span>
+                </button>
+              </div>
+              {createFiles.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {createFiles.map((file, idx) => (
+                    <span
+                      key={`${file.name}-${idx}`}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#090d16] px-2.5 py-1 text-[11px] text-slate-300"
+                    >
+                      <span className="max-w-[120px] truncate">
+                        {idx + 1}. {file.name}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={creating}
+                        onClick={() =>
+                          setCreateFiles((prev) =>
+                            prev.filter((_, i) => i !== idx)
+                          )
+                        }
+                        className="text-slate-400 hover:text-rose-400"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div>
@@ -1155,6 +1547,12 @@ export default function AdminPage() {
                 className="w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition resize-none"
               />
             </div>
+
+            {createProgress && (
+              <p className="text-xs font-mono text-emerald-300">
+                {createProgress}
+              </p>
+            )}
 
             {createError && (
               <p className="text-xs text-rose-400">{createError}</p>
@@ -1337,6 +1735,142 @@ export default function AdminPage() {
           liked={likedIds.has(previewEntry.id)}
           onToggleLike={(id) => void handleToggleLike(id)}
           onClose={() => setPreviewEntry(null)}
+        />
+      )}
+
+      {/* Announcement / Pinned Meetup Card Modal */}
+      {showAnnouncementModal && (
+        <div
+          onClick={() => setShowAnnouncementModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/88 backdrop-blur-md"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleSaveAnnouncement}
+            className="w-full max-w-md rounded-2xl sm:rounded-3xl ring-1 ring-white/10 border-t border-white/20 bg-[#0d1422] p-5 sm:p-6 space-y-4 shadow-[0_24px_70px_rgba(0,0,0,0.92)] animate-slide-up"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-emerald-300 inline-flex items-center gap-1.5">
+                <Megaphone className="w-4 h-4" />
+                การ์ดประกาศ / ปักหมุดนัดเจอ
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAnnouncementModal(false)}
+                className="p-1 rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <label className="flex items-center gap-2.5 rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-xs text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={announcementActive}
+                onChange={(e) => setAnnouncementActive(e.target.checked)}
+                className="accent-emerald-500"
+              />
+              <span>แสดงการ์ดประกาศนี้บนหน้าหลัก (/)</span>
+            </label>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-200 mb-1.5">
+                หัวข้อประกาศ
+              </label>
+              <input
+                type="text"
+                maxLength={80}
+                value={announcementTitle}
+                onChange={(e) => setAnnouncementTitle(e.target.value)}
+                placeholder="เช่น จุดนัดเจอถ่ายรูปวันรับปริญญา 🎓"
+                className="w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 transition"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-200 mb-1.5">
+                รายละเอียด ({announcementMessage.length}/300)
+              </label>
+              <textarea
+                rows={3}
+                maxLength={300}
+                value={announcementMessage}
+                onChange={(e) => setAnnouncementMessage(e.target.value)}
+                placeholder="เช่น แวะมาถ่ายรูปด้วยกันได้ที่หน้าหอประชุม หรือทักแชทมาได้เลยนะ!"
+                className="w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 transition resize-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-200 mb-1.5">
+                  สถานที่ (ไม่บังคับ)
+                </label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={announcementLocation}
+                  onChange={(e) => setAnnouncementLocation(e.target.value)}
+                  placeholder="หน้าตึก CS"
+                  className="w-full rounded-xl border border-white/10 bg-[#090d16] px-3 py-2 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 transition"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-200 mb-1.5">
+                  เวลา (ไม่บังคับ)
+                </label>
+                <input
+                  type="text"
+                  maxLength={60}
+                  value={announcementTime}
+                  onChange={(e) => setAnnouncementTime(e.target.value)}
+                  placeholder="10:00 - 15:00"
+                  className="w-full rounded-xl border border-white/10 bg-[#090d16] px-3 py-2 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 transition"
+                />
+              </div>
+            </div>
+
+            {announcementError && (
+              <p className="text-xs text-rose-400">{announcementError}</p>
+            )}
+            {announcementSavedMsg && (
+              <p className="text-xs text-emerald-300">{announcementSavedMsg}</p>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAnnouncementModal(false)}
+                className="flex-1 rounded-xl border border-white/10 py-2.5 text-xs text-slate-300 hover:bg-white/[0.05] transition"
+              >
+                ปิด
+              </button>
+              <button
+                type="submit"
+                disabled={announcementBusy}
+                className="flex-1 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-slate-950 font-bold py-2.5 text-xs flex items-center justify-center gap-1.5 disabled:opacity-50 transition"
+              >
+                {announcementBusy && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                )}
+                บันทึกประกาศ
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {showCreateCameraModal && (
+        <InAppCameraModal
+          onCapture={(file) => {
+            setCreateFiles((prev) => [...prev, file].slice(0, 5));
+            setShowCreateCameraModal(false);
+          }}
+          onClose={() => setShowCreateCameraModal(false)}
+          onFallbackNativeCamera={() => {
+            setShowCreateCameraModal(false);
+            createCameraInputRef.current?.click();
+          }}
         />
       )}
 
