@@ -93,7 +93,7 @@ export function RecapClient({ data }: { data: GraduationRecapData | null }) {
               className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 px-3.5 py-1.5 text-xs font-bold text-slate-950 transition"
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>พิมพ์ / PDF</span>
+              <span>พิมพ์</span>
             </button>
           </div>
         </div>
