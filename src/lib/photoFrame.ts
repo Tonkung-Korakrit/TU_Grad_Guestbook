@@ -178,21 +178,32 @@ export function drawPhotoWithFrame(
       ctx.stroke();
     }
 
-    // Terminal footer text
+    // Terminal footer text (auto-fit font size so left and right labels never overlap)
     const footerTop = imgY + imgH + imgX;
     const footerH = canvasH - footerTop;
-    const fontSize = Math.max(11, Math.round(minDim * 0.032));
+    const leftText = `>_ git commit -m "Congrats ${year}"`;
+    const rightText = graduateName;
+    const gap = Math.round(minDim * 0.04);
+    let fontSize = Math.max(10, Math.round(minDim * 0.03));
+
     ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+    const combinedWidth =
+      ctx.measureText(leftText).width + gap + ctx.measureText(rightText).width;
+    if (combinedWidth > imgW) {
+      fontSize = Math.max(8, Math.floor(fontSize * (imgW / combinedWidth)));
+      ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+    }
+
     ctx.textBaseline = "middle";
     const textY = footerTop + footerH * 0.44;
 
     ctx.fillStyle = "#34d399";
     ctx.textAlign = "left";
-    ctx.fillText(`>_ git commit -m "Congrats ${year}"`, imgX, textY);
+    ctx.fillText(leftText, imgX, textY);
 
     ctx.fillStyle = "#94a3b8";
     ctx.textAlign = "right";
-    ctx.fillText(`// ${graduateName}`, canvasW - imgX, textY);
+    ctx.fillText(rightText, canvasW - imgX, textY);
   } else if (frame === "polaroid") {
     // Subtle inner border around photo
     ctx.strokeStyle = "rgba(15, 23, 42, 0.12)";
