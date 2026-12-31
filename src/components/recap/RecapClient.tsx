@@ -218,18 +218,18 @@ export function RecapClient({ data }: { data: GraduationRecapData | null }) {
                   <span>ความทรงจำยอดนิยม (Top Highlights)</span>
                 </h2>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 items-start">
                   {data.topLikedEntries.map((entry, idx) => (
                     <Link
                       key={entry.id}
                       href={`/?photo=${entry.id}`}
                       className="group rounded-2xl overflow-hidden border border-white/10 bg-[#0d1422] hover:border-emerald-400/50 transition flex flex-col print:border-slate-300 print:bg-white break-inside-avoid"
                     >
-                      <div className="relative aspect-[4/3] bg-[#05070c] overflow-hidden">
+                      <div className="relative w-full bg-[#05070c] overflow-hidden">
                         <SafeImage
                           src={entry.thumb_image_url}
                           alt={entry.guest_name}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          className="block w-full h-auto group-hover:scale-[1.03] transition-transform duration-300"
                         />
                         <span className="absolute top-2 left-2 rounded-full bg-black/70 backdrop-blur-md px-2.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">
                           #{idx + 1}
