@@ -1,4 +1,9 @@
 import imageCompression from "browser-image-compression";
+import {
+  computeFramedCanvasLayout,
+  drawPhotoWithFrame,
+  type PhotoFrameId,
+} from "./photoFrame";
 
 export interface DualProcessedImages {
   thumbnail: File;
@@ -6,6 +11,12 @@ export interface DualProcessedImages {
   rawSize: number;
   thumbSize: number;
   originalSize: number;
+}
+
+export interface ProcessDualImageOptions {
+  frame?: PhotoFrameId;
+  flipped?: boolean;
+  graduateName?: string;
 }
 
 const MAX_CANVAS_PIXELS = 8_000_000; // Stay safely under mobile Safari/Android canvas memory limits
@@ -110,17 +121,20 @@ async function renderResizedFile(
   baseName: string,
   maxDimension: number,
   preferredMime: "image/webp" | "image/jpeg" | "image/png",
-  quality: number
+  quality: number,
+  options?: ProcessDualImageOptions
 ): Promise<File> {
+  const frame: PhotoFrameId = options?.frame || "none";
   const { width, height } = computeTargetDimensions(
     drawable.width,
     drawable.height,
     maxDimension
   );
+  const layout = computeFramedCanvasLayout(width, height, frame);
 
   const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = layout.canvasW;
+  canvas.height = layout.canvasH;
 
   const ctx = canvas.getContext("2d");
   if (!ctx) {
@@ -129,7 +143,10 @@ async function renderResizedFile(
 
   try {
     // Drawing an HTMLImageElement via browser-native orientation bakes upright pixels
-    ctx.drawImage(drawable.source, 0, 0, width, height);
+    drawPhotoWithFrame(ctx, drawable.source, layout, frame, {
+      flipped: options?.flipped,
+      graduateName: options?.graduateName,
+    });
 
     let blob: Blob;
     try {
@@ -172,8 +189,11 @@ async function renderResizedFile(
  * upright pixels once and never double-rotated across iOS/Android/WebWorkers.
  */
 export async function processDualImage(
-  file: File
+  file: File,
+  options?: ProcessDualImageOptions
 ): Promise<DualProcessedImages> {
+  const frame: PhotoFrameId = options?.frame || "none";
+  const hasTransforms = frame !== "none" || Boolean(options?.flipped);
   const isHeic =
     /heic|heif/i.test(file.type) || /\.(heic|heif)$/i.test(file.name);
   const isStandardWebImage = /^image\/(jpeg|jpg|png|webp)$/i.test(file.type);
@@ -187,7 +207,7 @@ export async function processDualImage(
         "ไฟล์ .HEIC ไม่รองรับบนเบราว์เซอร์นี้ กรุณาเลือกภาพ JPEG/PNG หรือถ่ายใหม่ด้วยกล้องเว็บ"
       );
     }
-    if (isStandardWebImage && file.size > 0 && file.size <= 1.2 * 1024 * 1024) {
+    if (isStandardWebImage && !hasTransforms && file.size > 0 && file.size <= 1.2 * 1024 * 1024) {
       return {
         thumbnail: file,
         original: file,
@@ -207,7 +227,8 @@ export async function processDualImage(
         `thumb-${file.name}`,
         1000,
         "image/webp",
-        0.8
+        0.8,
+        options
       );
     } catch {
       thumbnail = await renderResizedFile(
@@ -215,7 +236,8 @@ export async function processDualImage(
         `thumb-${file.name}`,
         800,
         "image/jpeg",
-        0.72
+        0.72,
+        options
       );
     }
 
@@ -223,7 +245,7 @@ export async function processDualImage(
       try {
         thumbnail = await imageCompression(thumbnail, {
           maxSizeMB: 0.35,
-          maxWidthOrHeight: 1000,
+          maxWidthOrHeight: 1200,
           exifOrientation: 1,
           useWebWorker: false,
           fileType: thumbnail.type,
@@ -234,20 +256,23 @@ export async function processDualImage(
           `thumb-${file.name}`,
           800,
           "image/jpeg",
-          0.68
+          0.68,
+          options
         );
       }
     }
 
     const hdMime = file.type === "image/png" ? "image/png" : "image/jpeg";
+    const hdMaxDim = frame !== "none" && frame !== "stamp" ? 3400 : 4000;
     let original: File;
     try {
       original = await renderResizedFile(
         drawable,
         `hd-${file.name}`,
-        4000,
+        hdMaxDim,
         hdMime,
-        0.92
+        0.92,
+        options
       );
     } catch {
       try {
@@ -256,11 +281,12 @@ export async function processDualImage(
           `hd-${file.name}`,
           2048,
           "image/jpeg",
-          0.85
+          0.85,
+          options
         );
       } catch {
         original =
-          isStandardWebImage && file.size <= 10 * 1024 * 1024
+          !hasTransforms && isStandardWebImage && file.size <= 10 * 1024 * 1024
             ? file
             : thumbnail;
       }
@@ -282,7 +308,8 @@ export async function processDualImage(
             `hd-${file.name}`,
             2400,
             "image/jpeg",
-            0.8
+            0.8,
+            options
           );
         } catch {
           original = thumbnail;

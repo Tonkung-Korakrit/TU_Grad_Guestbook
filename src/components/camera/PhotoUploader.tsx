@@ -17,6 +17,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FlipHorizontal2,
+  SquareDashed,
 } from "lucide-react";
 import { FullscreenImageModal } from "@/components/ui/ZoomableImageViewer";
 import { RelationDropdown } from "@/components/ui/RelationDropdown";
@@ -31,6 +32,10 @@ import {
   processDualImage,
   triggerDownload,
 } from "@/lib/imageProcessor";
+import {
+  PHOTO_FRAME_OPTIONS,
+  type PhotoFrameId,
+} from "@/lib/photoFrame";
 import {
   getClientFingerprint,
   getRemainingCooldownSeconds,
@@ -62,6 +67,7 @@ interface QueuedPhotoItem {
   processed: DualProcessedImages | null;
   compressing: boolean;
   savedLocally: boolean;
+  isFlipped?: boolean;
   error?: string;
 }
 
@@ -70,10 +76,13 @@ export function PhotoUploader() {
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const uploadSeqRef = useRef(0);
   const photosRef = useRef<QueuedPhotoItem[]>([]);
+  const selectedFrameRef = useRef<PhotoFrameId>("none");
+  const frameApplySeqRef = useRef(0);
   const carouselSwipeStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const [photos, setPhotos] = useState<QueuedPhotoItem[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [selectedFrame, setSelectedFrame] = useState<PhotoFrameId>("none");
 
   const [guestName, setGuestName] = useState("");
   const [nameHydrated, setNameHydrated] = useState(false);
@@ -102,6 +111,10 @@ export function PhotoUploader() {
   const [showFullPreview, setShowFullPreview] = useState(false);
   const [flippingId, setFlippingId] = useState<string | null>(null);
   const [showCameraModal, setShowCameraModal] = useState(false);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+
+  const graduateName =
+    process.env.NEXT_PUBLIC_GRADUATE_NAME || "CS Graduate";
 
   useEffect(() => {
     photosRef.current = photos;
@@ -151,13 +164,28 @@ export function PhotoUploader() {
     setActiveIndex(firstNewIdx);
 
     // Compress sequentially to avoid memory spikes on mobile browsers
+    const currentFrame = selectedFrameRef.current;
     for (const item of newItems) {
       try {
-        const dual = await processDualImage(item.rawFile);
+        const dual = await processDualImage(item.rawFile, {
+          frame: currentFrame,
+          flipped: item.isFlipped,
+        });
+        const nextPreviewUrl =
+          currentFrame !== "none"
+            ? URL.createObjectURL(dual.original)
+            : null;
         setPhotos((prev) =>
-          prev.map((p) =>
-            p.id === item.id ? { ...p, processed: dual, compressing: false } : p
-          )
+          prev.map((p) => {
+            if (p.id !== item.id) return p;
+            if (nextPreviewUrl) URL.revokeObjectURL(p.previewUrl);
+            return {
+              ...p,
+              previewUrl: nextPreviewUrl || p.previewUrl,
+              processed: dual,
+              compressing: false,
+            };
+          })
         );
       } catch (err) {
         console.error("[PhotoUploader] compression error:", err);
@@ -290,11 +318,73 @@ export function PhotoUploader() {
     );
   };
 
+  const handleSelectFrame = async (nextFrame: PhotoFrameId) => {
+    if (nextFrame === selectedFrameRef.current || uploading) return;
+    selectedFrameRef.current = nextFrame;
+    setSelectedFrame(nextFrame);
+
+    const seq = ++frameApplySeqRef.current;
+    const currentItems = photosRef.current;
+    if (currentItems.length === 0) return;
+
+    setPhotos((prev) =>
+      prev.map((p) => ({ ...p, compressing: true, error: undefined }))
+    );
+
+    for (const item of currentItems) {
+      if (frameApplySeqRef.current !== seq) return;
+      try {
+        const dual = await processDualImage(item.rawFile, {
+          frame: nextFrame,
+          flipped: item.isFlipped,
+        });
+        if (frameApplySeqRef.current !== seq) return;
+        const nextPreviewUrl = URL.createObjectURL(
+          nextFrame !== "none" || item.isFlipped ? dual.original : item.rawFile
+        );
+        setPhotos((prev) =>
+          prev.map((p) => {
+            if (p.id !== item.id) return p;
+            URL.revokeObjectURL(p.previewUrl);
+            return {
+              ...p,
+              previewUrl: nextPreviewUrl,
+              processed: dual,
+              compressing: false,
+              savedLocally: false,
+            };
+          })
+        );
+      } catch (err) {
+        if (frameApplySeqRef.current !== seq) return;
+        const detail =
+          err instanceof Error && err.message
+            ? err.message
+            : "ไม่สามารถใส่กรอบรูปนี้ได้";
+        setPhotos((prev) =>
+          prev.map((p) =>
+            p.id === item.id
+              ? { ...p, compressing: false, error: detail.slice(0, 48) }
+              : p
+          )
+        );
+      }
+    }
+  };
+
   const handleFlipPhoto = async (item: QueuedPhotoItem) => {
     if (!item.processed || flippingId || uploading) return;
     setFlippingId(item.id);
     try {
-      const flippedDual = await flipDualImagesHorizontally(item.processed);
+      const nextFlipped = !item.isFlipped;
+      const currentFrame = selectedFrameRef.current;
+      const flippedDual =
+        currentFrame === "none"
+          ? await flipDualImagesHorizontally(item.processed)
+          : await processDualImage(item.rawFile, {
+              frame: currentFrame,
+              flipped: nextFlipped,
+            });
       const nextPreviewUrl = URL.createObjectURL(flippedDual.original);
       setPhotos((prev) =>
         prev.map((p) => {
@@ -304,6 +394,7 @@ export function PhotoUploader() {
             ...p,
             previewUrl: nextPreviewUrl,
             processed: flippedDual,
+            isFlipped: nextFlipped,
             savedLocally: false,
           };
         })
@@ -491,55 +582,122 @@ export function PhotoUploader() {
       />
 
       {photos.length === 0 ? (
-        /* Centered Inviting Capture Modal (when visiting /upload directly) */
+        /* Camera Viewfinder / Terminal Capture Screen */
         <div className="flex-1 flex items-center justify-center overflow-y-auto overflow-x-hidden py-2">
-          <div className="relative w-full max-w-full">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDraggingFiles(true);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                setIsDraggingFiles(false);
+              }
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDraggingFiles(false);
+              const dropped = Array.from(e.dataTransfer.files || []).filter(
+                (f) => f.type.startsWith("image/")
+              );
+              if (dropped.length > 0) {
+                void appendAndProcessFiles(dropped);
+              }
+            }}
+            className="relative w-full max-w-full"
+          >
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute -inset-4 rounded-3xl bg-[radial-gradient(ellipse_at_center,rgba(16,185,129,0.16)_0%,transparent_72%)] blur-2xl"
+              className="pointer-events-none absolute -inset-4 rounded-3xl bg-[radial-gradient(ellipse_at_center,rgba(16,185,129,0.18)_0%,transparent_72%)] blur-2xl"
             />
 
-            <div className="relative rounded-3xl ring-1 ring-white/10 border-t border-white/20 bg-[#0d1422]/95 backdrop-blur-md p-6 sm:p-8 text-center shadow-[0_24px_70px_rgba(0,0,0,0.9)] space-y-6">
-              <button
-                type="button"
-                onClick={() => setShowCameraModal(true)}
-                aria-label="เปิดกล้องถ่ายรูป"
-                className="group mx-auto w-24 h-24 rounded-full bg-gradient-to-br from-emerald-400 to-teal-500 hover:from-emerald-300 hover:to-teal-400 hover:-translate-y-1 active:scale-95 flex items-center justify-center text-slate-950 shadow-[0_18px_42px_rgba(0,0,0,0.85),0_8px_28px_rgba(16,185,129,0.45)] transition"
-              >
-                <Camera className="w-10 h-10 group-hover:scale-110 transition-transform" />
-              </button>
+            <div
+              className={`relative rounded-3xl border bg-[#070b13]/95 backdrop-blur-md p-5 sm:p-6 shadow-[0_24px_70px_rgba(0,0,0,0.92)] space-y-6 transition ${
+                isDraggingFiles
+                  ? "border-emerald-400 ring-2 ring-emerald-400/50 bg-emerald-950/25"
+                  : "border-emerald-500/25"
+              }`}
+            >
+              {/* Viewfinder 4 Corner Brackets */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-3 left-3 w-5 h-5 border-t-2 border-l-2 border-emerald-400/80 rounded-tl-md"
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-3 right-3 w-5 h-5 border-t-2 border-r-2 border-emerald-400/80 rounded-tr-md"
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute bottom-3 left-3 w-5 h-5 border-b-2 border-l-2 border-emerald-400/80 rounded-bl-md"
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute bottom-3 right-3 w-5 h-5 border-b-2 border-r-2 border-emerald-400/80 rounded-br-md"
+              />
 
-              <div className="space-y-2">
-                <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 px-3 py-1 text-[11px] text-emerald-300 font-medium">
-                  <span>เก็บภาพความทรงจำวันรับปริญญา</span>
-                </div>
-                <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-                  มาถ่ายรูปร่วมยินดีกันเตอะ !!!
-                </h1>
-                <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-                  ถ่ายรูปสดหรือเลือกหลายรูปจากอัลบั้ม (สูงสุด {MAX_BATCH_PHOTOS} รูป)
-                  <br />
-                  ส่งไวแม้เน็ตช้า พร้อมต่อคิวซิงค์อัตโนมัติ
-                </p>
+              {/* Top Viewfinder HUD */}
+              <div className="flex items-center justify-between px-2 pt-0.5 font-mono text-[10px] sm:text-[11px] text-slate-400">
+                <span className="inline-flex items-center gap-1.5 text-emerald-300">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  <span>READY // GRAD_CAM</span>
+                </span>
+                <span className="rounded-md bg-white/[0.04] border border-white/10 px-2 py-0.5 text-slate-300">
+                  MAX {MAX_BATCH_PHOTOS} PHOTOS
+                </span>
               </div>
 
-              <div className="space-y-2.5 pt-1">
+              {/* Center Shutter + Focus Ring */}
+              <div className="relative py-3 flex flex-col items-center text-center space-y-4">
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-10 top-1/2 -translate-y-1/2 h-px bg-gradient-to-r from-transparent via-emerald-500/15 to-transparent"
+                />
+
                 <button
                   type="button"
                   onClick={() => setShowCameraModal(true)}
-                  className="w-full flex items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 active:scale-[0.98] text-slate-950 font-bold py-4 px-5 text-base shadow-lg shadow-emerald-500/25 transition"
+                  aria-label="เปิดกล้องถ่ายรูป"
+                  className="group relative rounded-full p-1.5 ring-2 ring-emerald-400/60 hover:ring-emerald-300 bg-[#070b13] shadow-[0_0_40px_rgba(16,185,129,0.28)] transition"
                 >
-                  <Camera className="w-5 h-5" />
-                  เปิดกล้องถ่ายรูป
+                  <span className="w-22 h-22 sm:w-24 sm:h-24 rounded-full bg-gradient-to-br from-emerald-400 to-teal-400 group-hover:from-emerald-300 group-hover:to-teal-300 group-active:scale-95 flex items-center justify-center text-slate-950 transition-transform">
+                    <Camera className="w-9 h-9 sm:w-10 sm:h-10 group-hover:scale-110 transition-transform" />
+                  </span>
+                </button>
+
+                <div className="space-y-1.5">
+                  <p className="font-mono text-[11px] text-emerald-400">
+                    &gt;_ ready_to_capture.sh
+                  </p>
+                  <h1 className="text-lg sm:text-2xl font-bold text-white tracking-tight">
+                    ถ่ายรูปร่วมยินดีกับ {graduateName}
+                  </h1>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    {isDraggingFiles
+                      ? "ปล่อยรูปภาพที่นี่เพื่อเพิ่มลงในอัลบั้ม..."
+                      : "แตะชัตเตอร์ด้านบนเพื่อเปิดกล้อง หรือเลือกจากคลังด้านล่าง"}
+                  </p>
+                </div>
+              </div>
+
+              {/* Bottom Camera Dock */}
+              <div className="rounded-2xl border border-white/10 bg-[#0b1220]/90 p-2 flex flex-col sm:flex-row gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCameraModal(true)}
+                  className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 py-3 px-4 text-xs sm:text-sm font-semibold text-emerald-200 active:scale-[0.98] transition"
+                >
+                  <Camera className="w-4 h-4 shrink-0 text-emerald-300" />
+                  <span>เปิดกล้องถ่ายรูป</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => galleryInputRef.current?.click()}
-                  className="w-full flex items-center justify-center gap-2 rounded-2xl border border-white/10 hover:border-white/25 bg-white/[0.03] hover:bg-white/[0.06] active:scale-[0.98] text-slate-200 font-medium py-3.5 px-5 text-sm transition"
+                  className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 hover:border-cyan-400/40 py-3 px-4 text-xs sm:text-sm font-medium text-slate-200 active:scale-[0.98] transition"
                 >
-                  <ImagePlus className="w-4 h-4 text-cyan-300" />
-                  เลือกจากอัลบั้ม (สูงสุด {MAX_BATCH_PHOTOS} รูป)
+                  <ImagePlus className="w-4 h-4 shrink-0 text-cyan-300" />
+                  <span>เลือกจากคลัง ({MAX_BATCH_PHOTOS})</span>
                 </button>
               </div>
             </div>
@@ -745,6 +903,39 @@ export function PhotoUploader() {
               >
                 <SearchSparkles className="w-3.5 h-3.5" />
               </button>
+            </div>
+          )}
+
+          {/* Frame / Stamp Preset Picker */}
+          {photos.length > 0 && (
+            <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+              <span className="shrink-0 inline-flex items-center gap-1 text-[11px] font-mono text-slate-400 pr-1">
+                <SquareDashed className="w-3.5 h-3.5 text-emerald-400" />
+                <span>กรอบ:</span>
+              </span>
+              {PHOTO_FRAME_OPTIONS.map((opt) => {
+                const active = selectedFrame === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => void handleSelectFrame(opt.id)}
+                    className={`shrink-0 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-medium border transition disabled:opacity-50 ${
+                      active
+                        ? "bg-emerald-500/20 border-emerald-400/70 text-emerald-200 shadow-sm shadow-emerald-500/15"
+                        : "bg-[#0d1422] border-white/10 text-slate-300 hover:border-white/25 hover:text-white"
+                    }`}
+                  >
+                    {opt.badge && (
+                      <span className="font-mono text-[10px] text-emerald-400">
+                        {opt.badge}
+                      </span>
+                    )}
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
             </div>
           )}
 
