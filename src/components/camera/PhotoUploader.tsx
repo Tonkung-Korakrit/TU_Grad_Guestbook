@@ -45,7 +45,10 @@ import {
   setSavedGuestName,
 } from "@/lib/clientFingerprint";
 import { validateGuestbookContent } from "@/lib/profanityFilter";
-import { executeTwoStageUpload } from "@/lib/uploadPipeline";
+import {
+  executeTwoStageUpload,
+  saveOfflineFullUpload,
+} from "@/lib/uploadPipeline";
 import {
   consumePendingPickedFiles,
   MAX_BATCH_PHOTOS,
@@ -78,6 +81,8 @@ export function PhotoUploader() {
   const photosRef = useRef<QueuedPhotoItem[]>([]);
   const selectedFrameRef = useRef<PhotoFrameId>("none");
   const frameApplySeqRef = useRef(0);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  const uploadPayloadRef = useRef<Parameters<typeof saveOfflineFullUpload>[0] | null>(null);
   const carouselSwipeStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const [photos, setPhotos] = useState<QueuedPhotoItem[]>([]);
@@ -113,9 +118,22 @@ export function PhotoUploader() {
   const [flippingId, setFlippingId] = useState<string | null>(null);
   const [showCameraModal, setShowCameraModal] = useState(false);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [showSlowUploadActions, setShowSlowUploadActions] = useState(false);
 
   const graduateName =
     process.env.NEXT_PUBLIC_GRADUATE_NAME || "CS Graduate";
+
+  const showUploadModal =
+    uploading && !publishedEntry && !queuedOfflineNotice;
+
+  useEffect(() => {
+    if (!showUploadModal) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [showUploadModal]);
 
   useEffect(() => {
     photosRef.current = photos;
@@ -495,7 +513,29 @@ export function PhotoUploader() {
     const first = readyPhotos[0];
     const extras = readyPhotos.slice(1);
 
+    const payload: Parameters<typeof saveOfflineFullUpload>[0] = {
+      guestName: safeGuestName,
+      relationTag: finalRelationTag,
+      message: normalizedMessage || null,
+      thumbBlob: first.processed!.thumbnail,
+      thumbType: first.processed!.thumbnail.type || "image/webp",
+      originalBlob: first.processed!.original,
+      originalType: first.processed!.original.type || "image/jpeg",
+      extraPhotos: extras.map((extra) => ({
+        thumbBlob: extra.processed!.thumbnail,
+        thumbType: extra.processed!.thumbnail.type || "image/webp",
+        originalBlob: extra.processed!.original,
+        originalType: extra.processed!.original.type || "image/jpeg",
+      })),
+      clientFingerprint: fp,
+    };
+
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+    uploadPayloadRef.current = payload;
+
     setUploading(true);
+    setShowSlowUploadActions(false);
     setStage1Progress(5);
     setStage2Progress(0);
     setStage2Done(false);
@@ -506,24 +546,15 @@ export function PhotoUploader() {
         : "กำลังเตรียมอัปโหลด..."
     );
 
+    const slowTimer = setTimeout(() => {
+      if (uploadSeqRef.current === currentUploadSeq) {
+        setShowSlowUploadActions(true);
+      }
+    }, 5_000);
+
     try {
       const result = await executeTwoStageUpload(
-        {
-          guestName: safeGuestName,
-          relationTag: finalRelationTag,
-          message: normalizedMessage || null,
-          thumbBlob: first.processed!.thumbnail,
-          thumbType: first.processed!.thumbnail.type || "image/webp",
-          originalBlob: first.processed!.original,
-          originalType: first.processed!.original.type || "image/jpeg",
-          extraPhotos: extras.map((extra) => ({
-            thumbBlob: extra.processed!.thumbnail,
-            thumbType: extra.processed!.thumbnail.type || "image/webp",
-            originalBlob: extra.processed!.original,
-            originalType: extra.processed!.original.type || "image/jpeg",
-          })),
-          clientFingerprint: fp,
-        },
+        payload,
         {
           onStage1Progress: (pct) => {
             if (uploadSeqRef.current === currentUploadSeq) {
@@ -560,23 +591,59 @@ export function PhotoUploader() {
             );
           },
           onStatusText: (txt) => {
-            if (uploadSeqRef.current === currentUploadSeq) setStatusText(txt);
+            if (uploadSeqRef.current !== currentUploadSeq) return;
+            setStatusText(txt);
+            if (txt.includes("กำลังลองใหม่")) {
+              setShowSlowUploadActions(true);
+            }
           },
-        }
+        },
+        { signal: controller.signal }
       );
 
       if (result.queuedOffline) {
         setQueuedOfflineNotice(true);
       }
     } catch (err) {
+      if ((err as { name?: string })?.name === "AbortError") {
+        return;
+      }
       setErrorMsg(
         err instanceof Error
           ? err.message
           : "เกิดข้อผิดพลาดในการอัปโหลด กรุณาลองใหม่"
       );
     } finally {
+      clearTimeout(slowTimer);
+      if (uploadAbortRef.current === controller) {
+        uploadAbortRef.current = null;
+      }
       setUploading(false);
+      setShowSlowUploadActions(false);
     }
+  };
+
+  const handleSaveToOfflineQueueNow = async () => {
+    uploadSeqRef.current += 1;
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
+    const payload = uploadPayloadRef.current;
+    setUploading(false);
+    setShowSlowUploadActions(false);
+    if (payload) {
+      await saveOfflineFullUpload(payload);
+      uploadPayloadRef.current = null;
+      setQueuedOfflineNotice(true);
+    }
+  };
+
+  const handleCancelUploading = () => {
+    uploadSeqRef.current += 1;
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
+    setUploading(false);
+    setShowSlowUploadActions(false);
+    setStatusText("");
   };
 
   const safeActiveIdx = Math.min(activeIndex, Math.max(0, photos.length - 1));
@@ -682,8 +749,13 @@ export function PhotoUploader() {
                   aria-label="เปิดกล้องถ่ายรูป"
                   className="group relative rounded-full p-1.5 ring-2 ring-emerald-400/60 hover:ring-emerald-300 bg-[#070b13] shadow-[0_0_40px_rgba(16,185,129,0.28)] transition"
                 >
-                  <span className="w-22 h-22 sm:w-24 sm:h-24 rounded-full bg-gradient-to-br from-emerald-400 to-teal-400 group-hover:from-emerald-300 group-hover:to-teal-300 group-active:scale-95 flex items-center justify-center text-slate-950 transition-transform">
-                    <Camera className="w-9 h-9 sm:w-10 sm:h-10 group-hover:scale-110 transition-transform" />
+                  <span className="w-24 h-24 sm:w-28 sm:h-28 rounded-full overflow-hidden block bg-slate-900 group-active:scale-95 transition-transform">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src="/images/graduate-avatar.jpg"
+                      alt={graduateName}
+                      className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
+                    />
                   </span>
                 </button>
 
@@ -982,11 +1054,12 @@ export function PhotoUploader() {
                 key={nameHydrated ? "hydrated" : "init"}
                 type="text"
                 required
+                disabled={uploading}
                 maxLength={MAX_GUEST_NAME_LENGTH}
                 defaultValue={guestName}
                 onValueChange={setGuestName}
                 placeholder="เช่น ต้นคุง CSTU ..."
-                className="w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition"
+                className="w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 disabled:opacity-50 transition"
               />
             </div>
 
@@ -1003,11 +1076,12 @@ export function PhotoUploader() {
               {relationTag === "Other" && (
                 <LimitedInput
                   type="text"
+                  disabled={uploading}
                   maxLength={MAX_RELATION_TAG_LENGTH}
                   defaultValue={customRelationTag}
                   onValueChange={setCustomRelationTag}
                   placeholder="ระบุความสัมพันธ์เพิ่มเติม (ไม่บังคับ)"
-                  className="mt-2.5 w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition"
+                  className="mt-2.5 w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 disabled:opacity-50 transition"
                 />
               )}
             </div>
@@ -1029,11 +1103,12 @@ export function PhotoUploader() {
               </div>
               <LimitedTextarea
                 rows={3}
+                disabled={uploading}
                 maxLength={MAX_MESSAGE_LENGTH}
                 defaultValue={message}
                 onValueChange={setMessage}
                 placeholder="เขียนคำอวยพรสั้นๆ ให้บัณฑิต TonKung ..."
-                className="w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 transition resize-none"
+                className="w-full rounded-xl border border-white/10 bg-[#090d16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 disabled:opacity-50 transition resize-none"
               />
             </div>
 
@@ -1075,22 +1150,6 @@ export function PhotoUploader() {
               </div>
             )}
 
-            {uploading && (
-              <div className="rounded-2xl border border-white/10 bg-[#090d16] p-3 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-emerald-400 truncate">{statusText}</span>
-                  <span className="font-mono text-slate-300">
-                    {stage1Progress}%
-                  </span>
-                </div>
-                <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-200"
-                    style={{ width: `${stage1Progress}%` }}
-                  />
-                </div>
-              </div>
-            )}
           </div>
 
           {!queuedOfflineNotice && (
@@ -1119,6 +1178,66 @@ export function PhotoUploader() {
             </button>
           )}
         </form>
+      )}
+
+      {showUploadModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="กำลังอัปโหลดรูปภาพและคำอวยพร"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/82 backdrop-blur-md"
+        >
+          <div className="w-full max-w-xs sm:max-w-sm rounded-3xl ring-1 ring-white/15 border-t border-white/25 bg-[#0d1422] p-6 text-center shadow-[0_24px_70px_rgba(0,0,0,0.92)] space-y-4 animate-slide-up">
+            <div className="mx-auto w-16 h-16 rounded-full bg-emerald-500/15 border border-emerald-400/35 flex items-center justify-center">
+              <Loader2 className="w-8 h-8 animate-spin text-emerald-400" />
+            </div>
+
+            <div className="space-y-1">
+              <h2 className="text-sm sm:text-base font-bold text-white">
+                กำลังส่งความทรงจำขึ้นบอร์ด
+              </h2>
+              <p className="text-xs text-emerald-300 min-h-[1rem]">
+                {statusText || "กำลังอัปโหลด..."}
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-200"
+                  style={{ width: `${stage1Progress}%` }}
+                />
+              </div>
+              <p className="font-mono text-[11px] text-slate-400">
+                {stage1Progress}% • กรุณารอสักครู่ อย่าเพิ่งปิดหน้านี้
+              </p>
+            </div>
+
+            {showSlowUploadActions && (
+              <div className="pt-2 border-t border-white/10 space-y-2">
+                <p className="text-[11px] text-amber-300">
+                  สัญญาณอินเทอร์เน็ตช้า สามารถเก็บเข้าคิวออฟไลน์แล้วค่อยซิงค์อัตโนมัติได้
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCancelUploading}
+                    className="flex-1 rounded-xl border border-white/10 py-2 text-xs text-slate-300 hover:bg-white/[0.06] transition"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveToOfflineQueueNow()}
+                    className="flex-1 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold py-2 text-xs transition"
+                  >
+                    เก็บเข้าคิวออฟไลน์
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {showFullPreview && activePhoto && (

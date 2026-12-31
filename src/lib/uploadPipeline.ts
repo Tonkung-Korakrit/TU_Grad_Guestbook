@@ -44,15 +44,17 @@ async function requestPresignedUrl(params: {
   guestName?: string;
   relationTag?: string | null;
   message?: string | null;
+  signal?: AbortSignal;
 }): Promise<{ presignedUrl: string; storageKey: string; publicUrl: string }> {
+  const { signal, ...payload } = params;
   const res = await retryFetch(
     "/api/presign",
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(params),
+      body: JSON.stringify(payload),
     },
-    { maxRetries: 3, timeoutMs: 15_000 }
+    { maxRetries: 2, timeoutMs: 15_000, signal }
   );
 
   if (!res.ok) {
@@ -206,6 +208,25 @@ async function runStage2AlbumOriginals(
   }
 }
 
+export async function saveOfflineFullUpload(input: {
+  guestName: string;
+  relationTag: string | null;
+  message: string | null;
+  thumbBlob: Blob;
+  thumbType: string;
+  originalBlob: Blob;
+  originalType: string;
+  extraPhotos?: OfflineExtraPhoto[];
+  clientFingerprint: string;
+}): Promise<void> {
+  await enqueuePendingUpload({
+    id: `full-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    stage: "full",
+    ...input,
+    createdAt: Date.now(),
+  });
+}
+
 export async function executeTwoStageUpload(
   input: {
     guestName: string;
@@ -219,7 +240,11 @@ export async function executeTwoStageUpload(
     clientFingerprint: string;
   },
   callbacks?: StageProgressCallbacks,
-  options?: { skipQueueOnFail?: boolean; awaitStage2?: boolean }
+  options?: {
+    skipQueueOnFail?: boolean;
+    awaitStage2?: boolean;
+    signal?: AbortSignal;
+  }
 ): Promise<{ entry: GuestbookEntry | null; queuedOffline: boolean }> {
   const safeGuestName = input.guestName.trim().slice(0, MAX_GUEST_NAME_LENGTH);
   const safeRelationTag = input.relationTag
@@ -291,6 +316,7 @@ export async function executeTwoStageUpload(
         guestName: i === 0 ? safeGuestName : undefined,
         relationTag: i === 0 ? safeRelationTag : undefined,
         message: i === 0 ? safeMessage : undefined,
+        signal: options?.signal,
       });
 
       if (total === 1) {
@@ -309,12 +335,13 @@ export async function executeTwoStageUpload(
           callbacks?.onStage1Progress?.(overall);
         },
         {
-          maxRetries: 3,
-          baseDelayMs: 1000,
-          timeoutMs: 30_000,
+          maxRetries: 2,
+          baseDelayMs: 900,
+          timeoutMs: 20_000,
+          signal: options?.signal,
           onRetry: (attempt) =>
             callbacks?.onStatusText?.(
-              `สัญญาณไม่เสถียร กำลังลองใหม่ (${attempt}/3)...`
+              `สัญญาณไม่เสถียร กำลังลองใหม่ (${attempt}/2)...`
             ),
         }
       );
@@ -336,7 +363,7 @@ export async function executeTwoStageUpload(
           client_fingerprint: input.clientFingerprint,
         }),
       },
-      { maxRetries: 2, timeoutMs: 15_000 }
+      { maxRetries: 2, timeoutMs: 15_000, signal: options?.signal }
     );
 
     if (!createRes.ok) {
@@ -375,17 +402,16 @@ export async function executeTwoStageUpload(
 
     return { entry, queuedOffline: false };
   } catch (err) {
-    if (err instanceof NonRetryableUploadError) {
+    if (
+      err instanceof NonRetryableUploadError ||
+      options?.signal?.aborted ||
+      (err as { name?: string })?.name === "AbortError"
+    ) {
       throw err;
     }
     console.warn("[uploadPipeline] Stage 1 failed, queueing offline:", err);
     if (!options?.skipQueueOnFail) {
-      await enqueuePendingUpload({
-        id: `full-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        stage: "full",
-        ...input,
-        createdAt: Date.now(),
-      });
+      await saveOfflineFullUpload(input);
     }
     return {
       entry: null,

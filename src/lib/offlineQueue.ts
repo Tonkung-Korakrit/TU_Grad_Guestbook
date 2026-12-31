@@ -35,6 +35,9 @@ function openDB(): Promise<IDBDatabase> {
       reject(new Error("IndexedDB not available"));
       return;
     }
+    const timer = setTimeout(() => {
+      reject(new Error("IndexedDB open timed out"));
+    }, 5_000);
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
@@ -42,8 +45,18 @@ function openDB(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_NAME, { keyPath: "id" });
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      clearTimeout(timer);
+      resolve(request.result);
+    };
+    request.onerror = () => {
+      clearTimeout(timer);
+      reject(request.error);
+    };
+    request.onblocked = () => {
+      clearTimeout(timer);
+      reject(new Error("IndexedDB open blocked"));
+    };
   });
 }
 
