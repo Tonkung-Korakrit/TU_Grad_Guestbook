@@ -86,6 +86,9 @@ export default function AdminPage() {
   const [filterMode, setFilterMode] = useState<FilterMode>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [exportProgress, setExportProgress] = useState<string | null>(null);
+  const [memoryBookProgress, setMemoryBookProgress] = useState<string | null>(
+    null
+  );
 
   // Edit modal state
   const [editingEntry, setEditingEntry] = useState<GuestbookEntry | null>(null);
@@ -648,7 +651,7 @@ export default function AdminPage() {
 
       for (let i = 0; i < targetList.length; i++) {
         const entry = targetList[i];
-        setExportProgress(`${i + 1}/${targetList.length}`);
+        setMemoryBookProgress(`${i + 1}/${targetList.length}`);
         const mediaList = getEntryMediaItems(entry);
         const safeName =
           entry.guest_name.replace(/[^a-zA-Z0-9ก-๙_-]/g, "_") || "guest";
@@ -690,14 +693,14 @@ export default function AdminPage() {
         `grad-guestbook-${new Date().toISOString().slice(0, 10)}.zip`
       );
     } finally {
-      setExportProgress(null);
+      setMemoryBookProgress(null);
     }
   };
 
   const handleExportMemoryBook = async () => {
-    if (entries.length === 0 || exportProgress) return;
+    if (entries.length === 0 || memoryBookProgress || exportProgress) return;
     const targetList = filteredEntries.length > 0 ? filteredEntries : entries;
-    setExportProgress(`0/${targetList.length}`);
+    setMemoryBookProgress(`0/${targetList.length}`);
 
     try {
       let repliesByEntry: Record<string, MemoryBookReplyInput[]> = {};
@@ -718,7 +721,7 @@ export default function AdminPage() {
 
       for (let i = 0; i < targetList.length; i++) {
         const entry = targetList[i];
-        setExportProgress(`${i + 1}/${targetList.length}`);
+        setMemoryBookProgress(`${i + 1}/${targetList.length}`);
         const mediaList = getEntryMediaItems(entry);
         const safeName =
           entry.guest_name.replace(/[^a-zA-Z0-9ก-๙_-]/g, "_") || "guest";
@@ -793,7 +796,7 @@ export default function AdminPage() {
         `grad-memory-book-${new Date().toISOString().slice(0, 10)}.zip`
       );
     } finally {
-      setExportProgress(null);
+      setMemoryBookProgress(null);
     }
   };
 
@@ -1011,20 +1014,30 @@ export default function AdminPage() {
                   </button>
                   <button
                     onClick={() => void handleExportMemoryBook()}
-                    disabled={Boolean(exportProgress) || entries.length === 0}
-                    title="Export Offline Memory Book (HTML + รูปภาพ + พิมพ์เป็น PDF)"
+                    disabled={
+                      Boolean(memoryBookProgress) ||
+                      Boolean(exportProgress) ||
+                      entries.length === 0
+                    }
+                    title="Export Offline Memory Book (ไฟล์ .zip ที่มี index.html + โฟลเดอร์ photos + พิมพ์เป็น PDF)"
                     className="inline-flex items-center gap-1.5 rounded-full border border-white/10 hover:border-emerald-400/50 bg-[#090d16] px-3.5 py-2 text-xs text-emerald-300 transition disabled:opacity-50"
                   >
-                    {exportProgress ? (
+                    {memoryBookProgress ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
                       <BookOpen className="w-3.5 h-3.5" />
                     )}
-                    {exportProgress ? `กำลังโหลด ${exportProgress}` : "Memory Book"}
+                    {memoryBookProgress
+                      ? `กำลังสร้าง ${memoryBookProgress}`
+                      : "Memory Book"}
                   </button>
                   <button
                     onClick={() => void handleExportZip()}
-                    disabled={Boolean(exportProgress) || entries.length === 0}
+                    disabled={
+                      Boolean(exportProgress) ||
+                      Boolean(memoryBookProgress) ||
+                      entries.length === 0
+                    }
                     className="inline-flex items-center gap-1.5 rounded-full border border-white/10 hover:border-cyan-400/50 bg-[#090d16] px-3.5 py-2 text-xs text-cyan-300 transition disabled:opacity-50"
                   >
                     {exportProgress ? (
