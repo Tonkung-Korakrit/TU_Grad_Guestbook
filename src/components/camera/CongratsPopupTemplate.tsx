@@ -27,6 +27,7 @@ interface CongratsPopupTemplateProps {
   originalFile?: Blob | null;
   stage2Progress: number;
   stage2Done: boolean;
+  stage2Notice?: string | null;
   onTakeAnother: () => void;
 }
 
@@ -36,6 +37,7 @@ export function CongratsPopupTemplate({
   originalFile,
   stage2Progress,
   stage2Done,
+  stage2Notice = null,
   onTakeAnother,
 }: CongratsPopupTemplateProps) {
   const [shareState, setShareState] = useState<"idle" | "copied">("idle");
@@ -125,6 +127,11 @@ export function CongratsPopupTemplate({
               <span className="inline-flex items-center gap-1.5 text-emerald-400">
                 <Check className="w-3.5 h-3.5" />
                 สำรองไฟล์ความชัดสูงขึ้น Cloud แล้ว
+              </span>
+            ) : stage2Notice ? (
+              <span className="inline-flex items-center gap-1.5 text-amber-300">
+                <Check className="w-3.5 h-3.5 shrink-0" />
+                <span>{stage2Notice}</span>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-slate-300">

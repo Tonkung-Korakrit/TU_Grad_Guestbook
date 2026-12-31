@@ -1,8 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { WifiOff, RefreshCw, SignalLow, CheckCircle2 } from "lucide-react";
-import { getPendingUploads } from "@/lib/offlineQueue";
+import {
+  WifiOff,
+  RefreshCw,
+  SignalLow,
+  CheckCircle2,
+  AlertCircle,
+  Trash2,
+} from "lucide-react";
+import { clearPendingUploads, getPendingUploads } from "@/lib/offlineQueue";
 import { flushOfflineQueue } from "@/lib/uploadPipeline";
 
 interface NetworkInfo {
@@ -23,6 +30,7 @@ export function NetworkStatusBanner({
   const [syncing, setSyncing] = useState(false);
   const syncingRef = useRef(false);
   const [justSyncedMsg, setJustSyncedMsg] = useState<string | null>(null);
+  const [syncErrorMsg, setSyncErrorMsg] = useState<string | null>(null);
 
   const refreshPending = useCallback(async () => {
     const items = await getPendingUploads();
@@ -39,19 +47,30 @@ export function NetworkStatusBanner({
     }
     syncingRef.current = true;
     setSyncing(true);
+    setSyncErrorMsg(null);
     try {
-      const { synced, remaining } = await flushOfflineQueue();
+      const { synced, remaining, lastError } = await flushOfflineQueue();
       setPendingCount(remaining);
       if (synced > 0) {
         setJustSyncedMsg(`ซิงค์คิวที่ค้างสำเร็จ ${synced} รายการ!`);
         onSynced?.();
         setTimeout(() => setJustSyncedMsg(null), 5000);
       }
+      if (remaining > 0 && lastError) {
+        setSyncErrorMsg(lastError);
+      }
     } finally {
       syncingRef.current = false;
       setSyncing(false);
     }
   }, [onSynced]);
+
+  const handleClearQueue = async () => {
+    if (syncingRef.current) return;
+    await clearPendingUploads();
+    setPendingCount(0);
+    setSyncErrorMsg(null);
+  };
 
   useEffect(() => {
     const conn = (navigator as unknown as { connection?: NetworkInfo })
@@ -74,9 +93,13 @@ export function NetworkStatusBanner({
       void handleSync();
     };
     const onOffline = () => setIsOnline(false);
+    const onQueueChanged = () => {
+      void refreshPending();
+    };
 
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
+    window.addEventListener("grad-guestbook-queue-changed", onQueueChanged);
     conn?.addEventListener?.("change", updateConn);
 
     const interval = setInterval(() => {
@@ -87,6 +110,7 @@ export function NetworkStatusBanner({
       clearTimeout(initTimer);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
+      window.removeEventListener("grad-guestbook-queue-changed", onQueueChanged);
       conn?.removeEventListener?.("change", updateConn);
       clearInterval(interval);
     };
@@ -97,7 +121,13 @@ export function NetworkStatusBanner({
     effectiveType === "2g" ||
     effectiveType === "3g";
 
-  if (isOnline && !isSlowNetwork && pendingCount === 0 && !justSyncedMsg) {
+  if (
+    isOnline &&
+    !isSlowNetwork &&
+    pendingCount === 0 &&
+    !justSyncedMsg &&
+    !syncErrorMsg
+  ) {
     return null;
   }
 
@@ -126,21 +156,41 @@ export function NetworkStatusBanner({
       )}
 
       {pendingCount > 0 && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
-          <span>
-            ค้างซิงค์ {pendingCount} รายการ
-          </span>
-          {isOnline && (
-            <button
-              onClick={handleSync}
-              disabled={syncing}
-              className="flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold px-2.5 py-1 transition"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`}
-              />
-              {syncing ? "กำลังส่ง..." : "ส่งตอนนี้"}
-            </button>
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200 space-y-2">
+          <div className="flex items-center justify-between gap-3">
+            <span>ค้างซิงค์ {pendingCount} รายการ</span>
+            <div className="flex items-center gap-1.5">
+              {isOnline && (
+                <button
+                  type="button"
+                  onClick={handleSync}
+                  disabled={syncing}
+                  className="flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold px-2.5 py-1 transition"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`}
+                  />
+                  {syncing ? "กำลังส่ง..." : "ส่งตอนนี้"}
+                </button>
+              )}
+              {syncErrorMsg && !syncing && (
+                <button
+                  type="button"
+                  onClick={() => void handleClearQueue()}
+                  title="ล้างคิวที่ค้างทั้งหมด"
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 px-2 py-1 text-[11px] text-rose-200 transition"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>ล้างคิว</span>
+                </button>
+              )}
+            </div>
+          </div>
+          {syncErrorMsg && (
+            <div className="flex items-center gap-1.5 text-[11px] text-rose-300">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>ซิงค์ไม่สำเร็จ: {syncErrorMsg}</span>
+            </div>
           )}
         </div>
       )}

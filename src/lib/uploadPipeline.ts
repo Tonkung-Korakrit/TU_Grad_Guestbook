@@ -25,6 +25,7 @@ export interface StageProgressCallbacks {
   onStage1Complete?: (entry: GuestbookEntry) => void;
   onStage2Progress?: (pct: number) => void;
   onStage2Complete?: (originalUrl: string) => void;
+  onStage2Partial?: (uploaded: number, total: number) => void;
   onStatusText?: (text: string) => void;
 }
 
@@ -79,10 +80,15 @@ export async function runStage2OriginalUpload(
   imageIndex = 0
 ): Promise<string | null> {
   try {
+    const mimeType = originalBlob.type || originalType || "image/jpeg";
+    if (originalBlob.size <= 0) {
+      throw new NonRetryableUploadError("ไม่พบข้อมูลไฟล์ภาพต้นฉบับ (ขนาด 0 bytes)");
+    }
+
     callbacks?.onStatusText?.("กำลังสำรองไฟล์ความชัดสูง...");
     const { presignedUrl, storageKey } = await requestPresignedUrl({
       stage: "original",
-      contentType: originalType || "image/jpeg",
+      contentType: mimeType,
       fileSize: originalBlob.size,
       entryId,
     });
@@ -90,7 +96,7 @@ export async function runStage2OriginalUpload(
     await uploadWithProgress(
       presignedUrl,
       originalBlob,
-      originalType || "image/jpeg",
+      mimeType,
       callbacks?.onStage2Progress,
       { maxRetries: 4, baseDelayMs: 1500, timeoutMs: 60_000 }
     );
@@ -161,7 +167,7 @@ async function runStage2AlbumOriginals(
   uploadToken: string,
   callbacks?: Pick<
     StageProgressCallbacks,
-    "onStage2Progress" | "onStage2Complete" | "onStatusText"
+    "onStage2Progress" | "onStage2Complete" | "onStage2Partial" | "onStatusText"
   >
 ): Promise<void> {
   let coverOriginalUrl: string | null = null;
@@ -195,6 +201,8 @@ async function runStage2AlbumOriginals(
 
   if (successCount === total && coverOriginalUrl) {
     callbacks?.onStage2Complete?.(coverOriginalUrl);
+  } else {
+    callbacks?.onStage2Partial?.(successCount, total);
   }
 }
 
@@ -211,7 +219,7 @@ export async function executeTwoStageUpload(
     clientFingerprint: string;
   },
   callbacks?: StageProgressCallbacks,
-  options?: { skipQueueOnFail?: boolean }
+  options?: { skipQueueOnFail?: boolean; awaitStage2?: boolean }
 ): Promise<{ entry: GuestbookEntry | null; queuedOffline: boolean }> {
   const safeGuestName = input.guestName.trim().slice(0, MAX_GUEST_NAME_LENGTH);
   const safeRelationTag = input.relationTag
@@ -266,6 +274,10 @@ export async function executeTwoStageUpload(
 
     for (let i = 0; i < total; i++) {
       const media = allMedia[i];
+      const thumbMime = media.thumbBlob.type || media.thumbType || "image/webp";
+      if (media.thumbBlob.size <= 0) {
+        throw new NonRetryableUploadError("ไม่พบข้อมูลภาพตัวอย่าง (ขนาด 0 bytes)");
+      }
       callbacks?.onStatusText?.(
         total > 1
           ? `กำลังอัปโหลดภาพ (${i + 1}/${total})...`
@@ -274,7 +286,7 @@ export async function executeTwoStageUpload(
 
       const thumbPresign = await requestPresignedUrl({
         stage: "thumb",
-        contentType: media.thumbType || "image/webp",
+        contentType: thumbMime,
         fileSize: media.thumbBlob.size,
         guestName: i === 0 ? safeGuestName : undefined,
         relationTag: i === 0 ? safeRelationTag : undefined,
@@ -288,7 +300,7 @@ export async function executeTwoStageUpload(
       await uploadWithProgress(
         thumbPresign.presignedUrl,
         media.thumbBlob,
-        media.thumbType || "image/webp",
+        thumbMime,
         (pct) => {
           const overall = Math.min(
             98,
@@ -344,8 +356,8 @@ export async function executeTwoStageUpload(
     setMyLatestEntryId(entry.id);
     callbacks?.onStage1Complete?.(entry);
 
-    // Stage 2: Fire-and-forget / background HD upload for every photo in the album
-    void runStage2AlbumOriginals(
+    // Stage 2: Background HD upload (or awaited during queue flush)
+    const stage2Promise = runStage2AlbumOriginals(
       entry.id,
       allMedia.map((m) => ({
         originalBlob: m.originalBlob,
@@ -354,6 +366,12 @@ export async function executeTwoStageUpload(
       uploadToken,
       callbacks
     );
+
+    if (options?.awaitStage2) {
+      await stage2Promise;
+    } else {
+      void stage2Promise;
+    }
 
     return { entry, queuedOffline: false };
   } catch (err) {
@@ -369,72 +387,109 @@ export async function executeTwoStageUpload(
         createdAt: Date.now(),
       });
     }
-    return { entry: null, queuedOffline: true };
+    return {
+      entry: null,
+      queuedOffline: true,
+    };
   }
 }
+
+let activeFlushPromise: Promise<{
+  synced: number;
+  remaining: number;
+  lastError?: string;
+}> | null = null;
 
 export async function flushOfflineQueue(): Promise<{
   synced: number;
   remaining: number;
+  lastError?: string;
 }> {
-  if (typeof navigator !== "undefined" && !navigator.onLine) {
+  if (activeFlushPromise) {
+    return activeFlushPromise;
+  }
+
+  activeFlushPromise = (async () => {
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      const items = await getPendingUploads();
+      return { synced: 0, remaining: items.length };
+    }
+
     const items = await getPendingUploads();
-    return { synced: 0, remaining: items.length };
-  }
+    let synced = 0;
+    let lastFullSyncAt = 0;
+    let lastReplySyncAt = 0;
+    let lastError: string | undefined;
 
-  const items = await getPendingUploads();
-  let synced = 0;
-  let lastReplySyncAt = 0;
-
-  for (const item of items) {
-    if (item.stage === "full") {
-      const waitSec = getRemainingCooldownSeconds();
-      if (waitSec > 0) {
-        await new Promise((resolve) =>
-          setTimeout(resolve, waitSec * 1000 + 300)
-        );
-      }
-    }
-
-    if (item.stage === "reply" && lastReplySyncAt > 0) {
-      const elapsed = Date.now() - lastReplySyncAt;
-      if (elapsed < 5_300) {
-        await new Promise((resolve) => setTimeout(resolve, 5_300 - elapsed));
-      }
-    }
-
-    const ok = await processQueuedItem(item);
-    if (ok) {
+    for (const item of items) {
       if (item.stage === "full") {
-        recordUploadTimestamp();
+        const waitSec = getRemainingCooldownSeconds();
+        const batchElapsed = lastFullSyncAt > 0 ? Date.now() - lastFullSyncAt : 10_000;
+        const neededWaitMs = Math.max(
+          waitSec > 0 ? waitSec * 1000 + 300 : 0,
+          batchElapsed < 8_500 ? 8_500 - batchElapsed : 0
+        );
+        if (neededWaitMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, neededWaitMs));
+        }
       }
-      if (item.stage === "reply") {
-        lastReplySyncAt = Date.now();
+
+      if (item.stage === "reply" && lastReplySyncAt > 0) {
+        const elapsed = Date.now() - lastReplySyncAt;
+        if (elapsed < 5_300) {
+          await new Promise((resolve) => setTimeout(resolve, 5_300 - elapsed));
+        }
       }
-      await removePendingUpload(item.id);
-      synced++;
+
+      const result = await processQueuedItem(item);
+      if (result.ok) {
+        if (item.stage === "full") {
+          recordUploadTimestamp();
+          lastFullSyncAt = Date.now();
+        }
+        if (item.stage === "reply") {
+          lastReplySyncAt = Date.now();
+        }
+        await removePendingUpload(item.id);
+        synced++;
+      } else if (result.drop) {
+        await removePendingUpload(item.id);
+        if (result.error) lastError = result.error;
+      } else if (result.error) {
+        lastError = result.error;
+      }
     }
-  }
 
-  if (synced > 0 && typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent("grad-guestbook-synced"));
-  }
+    if (synced > 0 && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("grad-guestbook-synced"));
+    }
 
-  const remaining = (await getPendingUploads()).length;
-  return { synced, remaining };
+    const remaining = (await getPendingUploads()).length;
+    return { synced, remaining, lastError };
+  })().finally(() => {
+    activeFlushPromise = null;
+  });
+
+  return activeFlushPromise;
 }
 
-async function processQueuedItem(item: PendingUploadRecord): Promise<boolean> {
+async function processQueuedItem(item: PendingUploadRecord): Promise<{
+  ok: boolean;
+  drop?: boolean;
+  error?: string;
+}> {
   try {
     if (item.stage === "like" && item.entryId && item.likeAction) {
       const supabase = getSupabaseClient();
-      if (!supabase) return false;
+      if (!supabase) return { ok: false, error: "Supabase ยังไม่พร้อมใช้งาน" };
       const rpcName =
         item.likeAction === "increment" ? "increment_like" : "decrement_like";
       const { error } = await supabase.rpc(rpcName, {
         entry_id: item.entryId,
       });
-      return !error;
+      return error
+        ? { ok: false, error: error.message }
+        : { ok: true };
     }
 
     if (item.stage === "reply" && item.entryId && item.message) {
@@ -445,7 +500,7 @@ async function processQueuedItem(item: PendingUploadRecord): Promise<boolean> {
           message: item.message,
         })
       ) {
-        return true;
+        return { ok: true };
       }
 
       const res = await retryFetch(
@@ -466,9 +521,9 @@ async function processQueuedItem(item: PendingUploadRecord): Promise<boolean> {
       );
 
       if (res.ok || res.status === 400 || res.status === 404) {
-        return true;
+        return { ok: true };
       }
-      return false;
+      return { ok: false, error: `ส่งคอมเมนต์ไม่สำเร็จ (HTTP ${res.status})` };
     }
 
     if (
@@ -486,13 +541,20 @@ async function processQueuedItem(item: PendingUploadRecord): Promise<boolean> {
           item.uploadToken,
           item.imageIndex ?? 0
         );
-        return Boolean(url);
+        return url
+          ? { ok: true }
+          : { ok: false, error: "สำรองไฟล์ความชัดสูงไม่สำเร็จ" };
       } catch (err) {
-        // Drop permanent 4xx errors so unrecoverable items don't stay stuck in offline queue
         if (err instanceof NonRetryableUploadError) {
-          return true;
+          return { ok: false, drop: true, error: err.message };
         }
-        return false;
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : "สำรองไฟล์ความชัดสูงไม่สำเร็จ",
+        };
       }
     }
 
@@ -504,28 +566,43 @@ async function processQueuedItem(item: PendingUploadRecord): Promise<boolean> {
           message: item.message,
         })
       ) {
-        return true;
+        return { ok: true };
       }
 
-      const res = await executeTwoStageUpload(
-        {
-          guestName: item.guestName,
-          relationTag: item.relationTag,
-          message: item.message,
-          thumbBlob: item.thumbBlob,
-          thumbType: item.thumbType || "image/webp",
-          originalBlob: item.originalBlob,
-          originalType: item.originalType || "image/jpeg",
-          extraPhotos: item.extraPhotos,
-          clientFingerprint: item.clientFingerprint,
-        },
-        undefined,
-        { skipQueueOnFail: true }
-      );
-      return Boolean(res.entry);
+      try {
+        const res = await executeTwoStageUpload(
+          {
+            guestName: item.guestName,
+            relationTag: item.relationTag,
+            message: item.message,
+            thumbBlob: item.thumbBlob,
+            thumbType: item.thumbType || "image/webp",
+            originalBlob: item.originalBlob,
+            originalType: item.originalType || "image/jpeg",
+            extraPhotos: item.extraPhotos,
+            clientFingerprint: item.clientFingerprint,
+          },
+          undefined,
+          { skipQueueOnFail: true, awaitStage2: true }
+        );
+        return res.entry
+          ? { ok: true }
+          : { ok: false, error: "อัปโหลดไม่สำเร็จ กรุณาลองใหม่อีกครั้ง" };
+      } catch (err) {
+        if (err instanceof NonRetryableUploadError) {
+          return { ok: false, drop: true, error: err.message };
+        }
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : "อัปโหลดไม่สำเร็จ",
+        };
+      }
     }
-    return false;
-  } catch {
-    return false;
+    return { ok: false, drop: true, error: "ข้อมูลคิวไม่สมบูรณ์" };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการซิงค์",
+    };
   }
 }

@@ -47,17 +47,50 @@ function openDB(): Promise<IDBDatabase> {
   });
 }
 
+function normalizeBlob(blob?: Blob, fallbackType = "image/jpeg"): Blob | undefined {
+  if (!blob) return undefined;
+  return blob.slice(0, blob.size, blob.type || fallbackType);
+}
+
+function notifyQueueChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("grad-guestbook-queue-changed"));
+  }
+}
+
 export async function enqueuePendingUpload(
   record: PendingUploadRecord
 ): Promise<void> {
   try {
+    const safeRecord: PendingUploadRecord = {
+      ...record,
+      thumbBlob: normalizeBlob(record.thumbBlob, record.thumbType || "image/webp"),
+      originalBlob: normalizeBlob(
+        record.originalBlob,
+        record.originalType || "image/jpeg"
+      ),
+      extraPhotos: record.extraPhotos?.map((extra) => ({
+        ...extra,
+        thumbBlob: extra.thumbBlob.slice(
+          0,
+          extra.thumbBlob.size,
+          extra.thumbBlob.type || extra.thumbType || "image/webp"
+        ),
+        originalBlob: extra.originalBlob.slice(
+          0,
+          extra.originalBlob.size,
+          extra.originalBlob.type || extra.originalType || "image/jpeg"
+        ),
+      })),
+    };
     const db = await openDB();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).put(record);
+      tx.objectStore(STORE_NAME).put(safeRecord);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
+    notifyQueueChanged();
   } catch (err) {
     console.warn("[offlineQueue] enqueue failed:", err);
   }
@@ -87,7 +120,23 @@ export async function removePendingUpload(id: string): Promise<void> {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
+    notifyQueueChanged();
   } catch (err) {
     console.warn("[offlineQueue] remove failed:", err);
+  }
+}
+
+export async function clearPendingUploads(): Promise<void> {
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    notifyQueueChanged();
+  } catch (err) {
+    console.warn("[offlineQueue] clear failed:", err);
   }
 }

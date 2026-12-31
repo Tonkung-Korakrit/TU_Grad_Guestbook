@@ -97,6 +97,7 @@ export function PhotoUploader() {
   const [stage1Progress, setStage1Progress] = useState(0);
   const [stage2Progress, setStage2Progress] = useState(0);
   const [stage2Done, setStage2Done] = useState(false);
+  const [stage2Notice, setStage2Notice] = useState<string | null>(null);
   const [statusText, setStatusText] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [cooldownSec, setCooldownSec] = useState(0);
@@ -160,19 +161,26 @@ export function PhotoUploader() {
     }));
 
     const firstNewIdx = photosRef.current.length;
-    setPhotos((prev) => [...prev, ...newItems]);
+    const mergedList = [...photosRef.current, ...newItems];
+    photosRef.current = mergedList;
+    setPhotos(mergedList);
     setActiveIndex(firstNewIdx);
 
     // Compress sequentially to avoid memory spikes on mobile browsers
-    const currentFrame = selectedFrameRef.current;
     for (const item of newItems) {
+      const seqAtStart = frameApplySeqRef.current;
+      const frameAtStart = selectedFrameRef.current;
       try {
         const dual = await processDualImage(item.rawFile, {
-          frame: currentFrame,
+          frame: frameAtStart,
           flipped: item.isFlipped,
         });
+        // If user switched frame while this photo was compressing, handleSelectFrame took over all items
+        if (frameApplySeqRef.current !== seqAtStart) {
+          return;
+        }
         const nextPreviewUrl =
-          currentFrame !== "none"
+          frameAtStart !== "none"
             ? URL.createObjectURL(dual.original)
             : null;
         setPhotos((prev) =>
@@ -188,6 +196,9 @@ export function PhotoUploader() {
           })
         );
       } catch (err) {
+        if (frameApplySeqRef.current !== seqAtStart) {
+          return;
+        }
         console.error("[PhotoUploader] compression error:", err);
         const detail =
           err instanceof Error && err.message
@@ -319,12 +330,15 @@ export function PhotoUploader() {
   };
 
   const handleSelectFrame = async (nextFrame: PhotoFrameId) => {
-    if (nextFrame === selectedFrameRef.current || uploading) return;
+    if (uploading) return;
+    const currentItems = [...photosRef.current];
+    const hasUnprocessed = currentItems.some((p) => !p.processed || p.error);
+    if (nextFrame === selectedFrameRef.current && !hasUnprocessed) return;
+
     selectedFrameRef.current = nextFrame;
     setSelectedFrame(nextFrame);
 
     const seq = ++frameApplySeqRef.current;
-    const currentItems = photosRef.current;
     if (currentItems.length === 0) return;
 
     setPhotos((prev) =>
@@ -352,6 +366,7 @@ export function PhotoUploader() {
               processed: dual,
               compressing: false,
               savedLocally: false,
+              error: undefined,
             };
           })
         );
@@ -418,6 +433,7 @@ export function PhotoUploader() {
     setStage1Progress(0);
     setStage2Progress(0);
     setStage2Done(false);
+    setStage2Notice(null);
     setStatusText("");
     setErrorMsg(null);
   };
@@ -483,6 +499,7 @@ export function PhotoUploader() {
     setStage1Progress(5);
     setStage2Progress(0);
     setStage2Done(false);
+    setStage2Notice(null);
     setStatusText(
       extras.length > 0
         ? `กำลังส่งอัลบั้ม (${readyPhotos.length} รูป)...`
@@ -531,8 +548,15 @@ export function PhotoUploader() {
           onStage2Complete: (originalUrl) => {
             if (uploadSeqRef.current !== currentUploadSeq) return;
             setStage2Done(true);
+            setStage2Notice(null);
             setPublishedEntry((prev) =>
               prev ? { ...prev, original_image_url: originalUrl } : prev
+            );
+          },
+          onStage2Partial: (uploaded, total) => {
+            if (uploadSeqRef.current !== currentUploadSeq) return;
+            setStage2Notice(
+              `สำรอง HD แล้ว ${uploaded}/${total} รูป (ที่เหลือรอซิงค์อัตโนมัติ)`
             );
           },
           onStatusText: (txt) => {
@@ -542,8 +566,6 @@ export function PhotoUploader() {
       );
 
       if (result.queuedOffline) {
-        recordUploadTimestamp();
-        setCooldownSec(10);
         setQueuedOfflineNotice(true);
       }
     } catch (err) {
@@ -1115,6 +1137,7 @@ export function PhotoUploader() {
           originalFile={publishedOriginalBlob}
           stage2Progress={stage2Progress}
           stage2Done={stage2Done}
+          stage2Notice={stage2Notice}
           onTakeAnother={resetForm}
         />
       )}
