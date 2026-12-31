@@ -106,7 +106,7 @@ export function RecapClient({ data }: { data: GraduationRecapData | null }) {
             <GraduationCapIcon className="w-3.5 h-3.5" />
             <span>GRADUATION RECAP</span>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight print:text-slate-900">
+          <h1 className="text-lg sm:text-2xl font-bold text-white tracking-tight print:text-slate-900">
             สรุปความทรงจำของ {graduateName}
           </h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-1.5 print:text-slate-600">
