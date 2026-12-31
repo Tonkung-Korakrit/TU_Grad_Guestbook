@@ -5,13 +5,15 @@ import { TerminalBanner } from "@/components/ui/TerminalBanner";
 import { NetworkStatusBanner } from "@/components/ui/NetworkStatusBanner";
 import { PhotoGrid } from "@/components/gallery/PhotoGrid";
 import { HomeGallerySkeleton } from "@/components/gallery/HomeGallerySkeleton";
-import type { GuestbookEntry } from "@/types/database";
+import { PinnedAnnouncementCard } from "@/components/gallery/PinnedAnnouncementCard";
+import type { EventAnnouncement, GuestbookEntry } from "@/types/database";
 
 interface HomePageClientProps {
   initialEntries?: GuestbookEntry[] | null;
   initialCount?: number;
   initialRelationTags?: string[];
   initialSharedEntry?: GuestbookEntry | null;
+  initialAnnouncement?: EventAnnouncement | null;
 }
 
 export function HomePageClient({
@@ -19,6 +21,7 @@ export function HomePageClient({
   initialCount,
   initialRelationTags,
   initialSharedEntry = null,
+  initialAnnouncement = null,
 }: HomePageClientProps) {
   const [totalCount, setTotalCount] = useState<number | undefined>(initialCount);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -28,6 +31,8 @@ export function HomePageClient({
       <TerminalBanner totalCount={totalCount} />
 
       <NetworkStatusBanner onSynced={() => setRefreshKey((k) => k + 1)} />
+
+      <PinnedAnnouncementCard announcement={initialAnnouncement} />
 
       <main className="flex-1 flex flex-col">
         <Suspense fallback={<HomeGallerySkeleton />}>

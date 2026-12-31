@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import {
   getActiveRelationTagsList,
+  getEventAnnouncement,
   getSingleVisibleEntry,
   getVisibleGuestbookPage,
 } from "@/lib/guestbookQueries";
@@ -76,12 +77,17 @@ export default async function HomePage({
   const validPhotoId =
     photoId && UUID_REGEX.test(photoId) ? photoId : undefined;
 
-  const [initialPage, initialRelationTags, initialSharedEntry] =
-    await Promise.all([
-      getVisibleGuestbookPage({ offset: 0, limit: 12 }),
-      getActiveRelationTagsList(),
-      validPhotoId ? getSingleVisibleEntry(validPhotoId) : Promise.resolve(null),
-    ]);
+  const [
+    initialPage,
+    initialRelationTags,
+    initialSharedEntry,
+    initialAnnouncement,
+  ] = await Promise.all([
+    getVisibleGuestbookPage({ offset: 0, limit: 12 }),
+    getActiveRelationTagsList(),
+    validPhotoId ? getSingleVisibleEntry(validPhotoId) : Promise.resolve(null),
+    getEventAnnouncement(),
+  ]);
 
   return (
     <HomePageClient
@@ -89,6 +95,7 @@ export default async function HomePage({
       initialCount={initialPage?.count}
       initialRelationTags={initialRelationTags}
       initialSharedEntry={initialSharedEntry}
+      initialAnnouncement={initialAnnouncement}
     />
   );
 }

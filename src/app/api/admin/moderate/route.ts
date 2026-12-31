@@ -7,6 +7,7 @@ import {
   MAX_GUEST_NAME_LENGTH,
   MAX_MESSAGE_LENGTH,
   MAX_RELATION_TAG_LENGTH,
+  type GuestbookMediaItem,
 } from "@/types/database";
 
 export async function GET(req: NextRequest) {
@@ -35,6 +36,7 @@ export async function GET(req: NextRequest) {
 
     const rows = (data ?? []).map((row) => ({
       ...row,
+      is_graduate_post: row.client_fingerprint === "admin",
       author_avatar_seed: resolveEntryAuthorAvatarSeed(
         String(row.id),
         typeof row.client_fingerprint === "string"
@@ -73,6 +75,7 @@ export async function POST(req: NextRequest) {
       original_image_url?: string | null;
       thumb_storage_key?: string;
       original_storage_key?: string | null;
+      media_items?: GuestbookMediaItem[];
       is_visible?: boolean;
     };
 
@@ -103,8 +106,26 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const thumbUrl = body.thumb_image_url?.trim() || "/images/fallback-photo.jpg";
-    const thumbKey = body.thumb_storage_key?.trim() || "local-fallback";
+    const mediaItems = Array.isArray(body.media_items)
+      ? body.media_items.slice(0, 5)
+      : [];
+    const primaryMedia = mediaItems[0];
+    const thumbUrl =
+      primaryMedia?.thumb_image_url?.trim() ||
+      body.thumb_image_url?.trim() ||
+      "/images/fallback-photo.jpg";
+    const thumbKey =
+      primaryMedia?.thumb_storage_key?.trim() ||
+      body.thumb_storage_key?.trim() ||
+      "local-fallback";
+    const originalUrl =
+      primaryMedia?.original_image_url?.trim() ||
+      body.original_image_url?.trim() ||
+      null;
+    const originalKey =
+      primaryMedia?.original_storage_key?.trim() ||
+      body.original_storage_key?.trim() ||
+      null;
 
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase
@@ -114,9 +135,10 @@ export async function POST(req: NextRequest) {
         relation_tag: relationTag,
         message,
         thumb_image_url: thumbUrl,
-        original_image_url: body.original_image_url?.trim() || null,
+        original_image_url: originalUrl,
         thumb_storage_key: thumbKey,
-        original_storage_key: body.original_storage_key?.trim() || null,
+        original_storage_key: originalKey,
+        media_items: mediaItems,
         is_visible: typeof body.is_visible === "boolean" ? body.is_visible : true,
         client_fingerprint: "admin",
       })
@@ -127,7 +149,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    return NextResponse.json({ entry: data }, { status: 201 });
+    return NextResponse.json(
+      {
+        entry: {
+          ...data,
+          is_graduate_post: true,
+        },
+      },
+      { status: 201 }
+    );
   } catch (err) {
     console.error("[admin POST] error:", err);
     return NextResponse.json(
@@ -146,6 +176,7 @@ export async function PATCH(req: NextRequest) {
     const body = (await req.json()) as {
       id?: string;
       is_visible?: boolean;
+      is_graduate_post?: boolean;
       guest_name?: string;
       relation_tag?: string | null;
       message?: string | null;
@@ -159,6 +190,10 @@ export async function PATCH(req: NextRequest) {
 
     if (typeof body.is_visible === "boolean") {
       updates.is_visible = body.is_visible;
+    }
+
+    if (typeof body.is_graduate_post === "boolean") {
+      updates.client_fingerprint = body.is_graduate_post ? "admin" : null;
     }
 
     if (body.guest_name !== undefined) {
@@ -213,7 +248,12 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    return NextResponse.json({ entry: data });
+    return NextResponse.json({
+      entry: {
+        ...data,
+        is_graduate_post: data.client_fingerprint === "admin",
+      },
+    });
   } catch (err) {
     console.error("[admin PATCH] error:", err);
     return NextResponse.json(

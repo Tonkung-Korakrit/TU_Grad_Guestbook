@@ -109,3 +109,19 @@ ON guestbook_relation_tags
 FOR SELECT
 TO anon, authenticated
 USING (is_active = TRUE);
+
+-- Site settings / Pinned event announcement managed from /admin
+CREATE TABLE IF NOT EXISTS guestbook_settings (
+    key VARCHAR(64) PRIMARY KEY,
+    value JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE guestbook_settings ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Public can view guestbook settings" ON guestbook_settings;
+CREATE POLICY "Public can view guestbook settings"
+ON guestbook_settings
+FOR SELECT
+TO anon, authenticated
+USING (TRUE);
